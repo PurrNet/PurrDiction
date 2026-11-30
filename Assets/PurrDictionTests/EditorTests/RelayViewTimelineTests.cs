@@ -195,20 +195,22 @@ namespace PurrNet.Prediction.Tests.Editor
             }
         }
 
-        [Test]
-        public void AfterABurstTheViewCatchesUpByPlayingFasterInsteadOfJumping()
+        [TestCase(9, double.PositiveInfinity)]
+        [TestCase(6, 15d)] // Default rewind cap at 30 Hz, with a burst that fits inside it.
+        public void AfterABurstTheViewCatchesUpByPlayingFasterInsteadOfJumping(int burstLength, double rewindCap)
         {
-            // The frames sent during ticks 400..408 land together at 412.
-            var link = new Link(Bursts(400, Once, 9));
+            double resumeAt = 400 + burstLength + NormalLateness;
+            var link = new Link(Bursts(400, Once, (ulong)burstLength)) { cap = rewindCap };
             link.RunUntil(399);
             double settled = link.delay;
             bool playedFaster = false;
 
-            while (link.now < 412 + 3 * TickRate)
+            while (link.now < resumeAt + 3 * TickRate)
             {
                 link.Step();
-                Assert.That(link.step, Is.LessThanOrEqualTo(1.5d * Frame), $"jumped at {link.now}");
-                if (link.now > 412 && link.now < 420 && link.step > 1.1d * Frame)
+                Assert.That(link.step, Is.LessThanOrEqualTo(1.25d * Frame + 1e-9), $"jumped at {link.now}");
+                AssertRewindMatchesView(link);
+                if (link.now > resumeAt && link.now < resumeAt + 8 && link.step > 1.1d * Frame)
                     playedFaster = true;
             }
 
@@ -275,18 +277,77 @@ namespace PurrNet.Prediction.Tests.Editor
         }
 
         [Test]
-        public void RelayedObjectsKeepMovingWhileTheViewClockPauses()
+        public void PredictionClockPauseLetsRelayedObjectsMoveUntilTheyReachTheRewindableView()
         {
-            var link = new Link(Jittered);
+            var link = new Link(Jittered) { cap = 15d };
             link.RunUntil(400);
 
-            // The prediction clock takes back 15 ticks; the server's timeline does not stop.
+            // The relay should continue at full speed until it reaches the paused prediction view.
             link.viewClockPaused = true;
+            link.Step();
+            Assert.That(link.step / Frame, Is.EqualTo(1d).Within(0.02d));
             while (link.now < 415)
             {
                 link.Step();
-                Assert.That(link.step / Frame, Is.EqualTo(1d).Within(0.02d), $"relayed objects slowed at {link.now}");
+                Assert.That(link.step, Is.InRange(0d, 1.25d * Frame + 1e-9));
+                AssertRewindMatchesView(link);
             }
+
+            Assert.That(link.presented, Is.EqualTo(link.viewTick).Within(1e-9));
+            Assert.That(link.step, Is.Zero);
+            link.viewClockPaused = false;
+            link.Step();
+            Assert.That(link.step, Is.EqualTo(Frame).Within(1e-9));
+            AssertRewindMatchesView(link);
+        }
+
+        [TestCase(15d, 4d)]
+        [TestCase(0d, -4d)]
+        public void RewindMatchesTheViewAsSoonAsAStallAllowsIt(double cap, double predictionLead)
+        {
+            var link = new Link(Bursts(400, Once, 15)) { cap = cap };
+            link.viewTick = link.now + predictionLead;
+            link.RunUntil(399);
+
+            bool hadToHold = false;
+            while (link.now < 430)
+            {
+                link.Step();
+                double rewindFloor = link.viewTick - cap;
+                if (link.head < rewindFloor)
+                {
+                    Assert.That(link.presented, Is.EqualTo(link.head), $"latest available state at {link.now}");
+                    hadToHold = true;
+                }
+                else
+                    AssertRewindMatchesView(link);
+            }
+
+            Assert.That(hadToHold, Is.True, "the test must go beyond the available rewind range");
+            Assert.That(link.head, Is.GreaterThanOrEqualTo(link.viewTick - cap));
+            AssertRewindMatchesView(link);
+        }
+
+        [Test]
+        public void LargeRewindSettingsStillFitTheUploadedOffset()
+        {
+            double wireLimit = PredictionManager.DequantizeRelayOffset(PredictionManager.RelayOffsetMaxQuantized);
+            var link = new Link(Bursts(400, Once, 9)) { cap = wireLimit + 20d };
+            link.viewTick += wireLimit - 9d;
+            link.RunUntil(412);
+
+            Assert.That(link.head, Is.GreaterThanOrEqualTo(link.viewTick - wireLimit));
+            AssertRewindMatchesView(link);
+        }
+
+        private static void AssertRewindMatchesView(Link link)
+        {
+            double offset = link.viewTick - link.presented;
+            Assert.That(offset, Is.GreaterThanOrEqualTo(0d), $"ahead of the prediction view at {link.now}");
+            uint uploaded = PredictionManager.QuantizeRelayOffset(offset);
+            double rewind = Math.Min(link.cap, PredictionManager.DequantizeRelayOffset(uploaded));
+            Assert.That(link.viewTick - rewind, Is.EqualTo(link.presented)
+                .Within(PredictionManager.RelayOffsetQuantum / 2d + 1e-9), $"server rewind at {link.now}");
         }
 
         [Test]

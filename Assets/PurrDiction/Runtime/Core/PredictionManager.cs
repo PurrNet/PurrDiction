@@ -61,7 +61,7 @@ namespace PurrNet.Prediction
         [Header("Relay View")]
         [Tooltip("Share of recent server frames a client's relayed view waits for, 0.5 to 1. Relayed objects are drawn behind the newest server state by the lateness this share of the last 8 s of frames arrived within. Higher means fewer stops when frames come late, and more delay.")]
         [SerializeField] private float _relayViewCoverage = (float)RelayViewClock.DefaultCoverage;
-        [Tooltip("Largest share by which relayed objects run faster to play back frames that arrived late, 0 to 1 (0.25 = up to a quarter faster). Higher catches up sooner; lower looks gentler.")]
+        [Tooltip("Largest share by which relayed objects run faster to play back frames that arrived late, 0 to 1 (0.25 = up to a quarter faster). Higher catches up sooner; lower looks gentler. The view can skip ticks outside the rewind or buffer limits.")]
         [SerializeField] private float _relayViewMaxCatchUp = (float)RelayViewClock.DefaultMaxCatchUp;
 
         [Header("Determinism")]

@@ -6,9 +6,9 @@ namespace PurrNet.Prediction
     /// The clock relayed identities are presented on, on the server's timeline. It runs in real time, apart from
     /// the prediction view clock, and is steered toward the newest verified state less a cushion: the lateness
     /// that <see cref="coverage"/> of the recent frames landed within, as a jitter buffer sizes its delay. A frame
-    /// later than that holds the view until it lands; the clock then plays the backlog through up to
-    /// <see cref="maxCatchUp"/> faster rather than jumping it, and settles back as the late frames leave the
-    /// window. Rare bursts leave the cushion where it was; frequent ones raise it until they are ridden out.
+    /// later than that holds the view until it lands. The clock plays the backlog up to
+    /// <see cref="maxCatchUp"/> faster, skipping older ticks if required by the rewind range or view buffer.
+    /// Rare bursts leave the cushion where it was; frequent ones raise it until they are ridden out.
     /// </summary>
     internal sealed class RelayViewClock
     {
@@ -118,10 +118,10 @@ namespace PurrNet.Prediction
         }
 
         /// <summary>
-        /// Moves the clock on by <paramref name="elapsedTicks"/> of real time. It never passes
-        /// <paramref name="newestTick"/>, the newest state received, never aims further than
-        /// <paramref name="maxOffsetTicks"/> behind <paramref name="viewTick"/> (how far the server rewinds relayed
-        /// objects for this client's queries), and never trails the newest state further than view buffers hold.
+        /// Moves the clock on by <paramref name="elapsedTicks"/> of real time. Presents a received
+        /// state at or behind <paramref name="viewTick"/> so the input can describe the view with an unsigned
+        /// rewind. If the newest state is older than the server can rewind to, the clock holds that state
+        /// until another arrives. It also stays within the view buffer's history when the clocks allow it.
         /// </summary>
         public void Advance(double elapsedTicks, ulong newestTick, double viewTick, double maxOffsetTicks)
         {
@@ -138,10 +138,15 @@ namespace PurrNet.Prediction
                 _latenessDirty = false;
             }
 
+            double uploadLimit = PredictionManager.DequantizeRelayOffset(PredictionManager.RelayOffsetMaxQuantized);
+            double rewindLimit = maxOffsetTicks >= 0d ? Math.Min(maxOffsetTicks, uploadLimit) : 0d;
+            double rewindFloor = viewTick - rewindLimit;
+            double latest = Math.Min(viewTick, newestTick);
+
             // The sample a view at tick T lerps toward is the one for ceil(T): it must have landed.
             double target = _now - _coveredLateness - 1d - _margin;
-            if (maxOffsetTicks > 0d && !double.IsPositiveInfinity(maxOffsetTicks))
-                target = Math.Max(target, viewTick - Math.Max(0d, maxOffsetTicks - CapHeadroomTicks));
+            double targetFloor = viewTick - Math.Max(0d, rewindLimit - CapHeadroomTicks);
+            target = Math.Min(viewTick, Math.Max(target, targetFloor));
 
             double next;
             if (!_started)
@@ -158,8 +163,11 @@ namespace PurrNet.Prediction
                 next = _presented + elapsedTicks * speed;
             }
 
-            next = Math.Min(next, newestTick);
-            _presented = Math.Max(next, (double)newestTick - PredictionManager.RelayViewMaxExcessTicks);
+            // A stall can leave every received state outside the rewind range. Hold the newest one
+            // until the server can match the presented tick again.
+            double bufferFloor = (double)newestTick - PredictionManager.RelayViewMaxExcessTicks;
+            double earliest = Math.Min(latest, Math.Max(rewindFloor, bufferFloor));
+            _presented = Math.Max(earliest, Math.Min(next, latest));
         }
 
         /// <summary>
