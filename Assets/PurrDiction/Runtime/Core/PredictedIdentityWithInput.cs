@@ -218,15 +218,21 @@ namespace PurrNet.Prediction
                 // Without a sanitizer the queued input is the decoded upload, exactly as received.
                 ConsumeUploadedInputBits(tick, _queuedInput != null,
                     _queuedInput != null && _queuedInputUploaded && !sanitizesInput);
+
+                bool applyExtrapolation = extrapolate && _lastInput.HasValue;
                 if (_queuedInput == null)
                 {
-                    if (!extrapolate || !_lastInput.HasValue)
+                    if (!applyExtrapolation)
                     {
                         _lastInput?.Dispose();
                         _lastInput = GetDefaultInput();
                     }
 
-                    _inputHistory.Write(tick, Packer.Copy(_lastInput.GetValueOrDefault()));
+                    var fallback = Packer.Copy(_lastInput.GetValueOrDefault());
+                    if (applyExtrapolation)
+                        ModifyExtrapolatedInput(ref fallback);
+
+                    _inputHistory.Write(tick, fallback);
                     return;
                 }
 
