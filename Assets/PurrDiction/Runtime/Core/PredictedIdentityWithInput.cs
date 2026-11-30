@@ -45,6 +45,8 @@ namespace PurrNet.Prediction
         protected virtual void UpdateInput(ref INPUT input) { }
 
         private INPUT? _lastInput;
+        private ulong? _lastInputTick;
+
         private INPUT _nextInput;
 
         internal override void Setup(NetworkManager manager, PredictionManager world, PredictedComponentID id, PlayerID? owner)
@@ -108,6 +110,7 @@ namespace PurrNet.Prediction
             _nextInput = default;
             _lastInput?.Dispose();
             _lastInput = null;
+            _lastInputTick = null;
             if (_queuedInput.HasValue)
             {
                 var queuedInput = _queuedInput.Value;
@@ -120,6 +123,7 @@ namespace PurrNet.Prediction
         {
             _lastInput?.Dispose();
             _lastInput = null;
+            _lastInputTick = null;
             if (_queuedInput.HasValue)
             {
                 var queuedInput = _queuedInput.Value;
@@ -158,7 +162,7 @@ namespace PurrNet.Prediction
             switch (_extrapolateInput)
             {
                 case true when _inputHistory.TryGetClosest(tick, out var extrainput, out var distanceInTicks):
-                    uint maxInputs = (uint)Mathf.CeilToInt(_repeatInputFactor * 10 / (delta * 60));
+                    uint maxInputs = GetMaxExtrapolationTicks(delta);
                     if (distanceInTicks > maxInputs)
                     {
                         return GetDefaultInput();
@@ -209,6 +213,7 @@ namespace PurrNet.Prediction
 
                 _lastInput?.Dispose();
                 _lastInput = _nextInput;
+                _lastInputTick = tick;
                 _inputHistory.Write(tick, Packer.Copy(_nextInput));
                 _nextInput = GetDefaultInput();
                 ConsumeUploadedInputBits(tick, false);
@@ -219,18 +224,23 @@ namespace PurrNet.Prediction
                 ConsumeUploadedInputBits(tick, _queuedInput != null,
                     _queuedInput != null && _queuedInputUploaded && !sanitizesInput);
 
-                bool applyExtrapolation = extrapolate && _lastInput.HasValue;
                 if (_queuedInput == null)
                 {
-                    if (!applyExtrapolation)
-                    {
-                        _lastInput?.Dispose();
-                        _lastInput = GetDefaultInput();
-                    }
+                    INPUT fallback;
 
-                    var fallback = Packer.Copy(_lastInput.GetValueOrDefault());
-                    if (applyExtrapolation)
+                    if (extrapolate &&
+                        _lastInput is INPUT lastInput &&
+                        _lastInputTick is ulong lastInputTick &&
+                        tick >= lastInputTick &&
+                        tick - lastInputTick <= GetMaxExtrapolationTicks(predictionManager.tickDelta))
+                    {
+                        fallback = Packer.Copy(lastInput);
                         ModifyExtrapolatedInput(ref fallback);
+                    }
+                    else
+                    {
+                        fallback = GetDefaultInput();
+                    }
 
                     _inputHistory.Write(tick, fallback);
                     return;
@@ -251,9 +261,15 @@ namespace PurrNet.Prediction
 
                 _lastInput?.Dispose();
                 _lastInput = input;
+                _lastInputTick = tick;
                 _inputHistory.Write(tick, Packer.Copy(input));
                 _queuedInput = null;
             }
+        }
+
+        private uint GetMaxExtrapolationTicks(float delta)
+        {
+            return (uint)Mathf.CeilToInt(_repeatInputFactor * 10 / (delta * 60));
         }
 
         protected virtual void Update()
