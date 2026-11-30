@@ -296,6 +296,8 @@ namespace PurrNet.Prediction
         /// </summary>
         protected virtual TState GetFirstStateBaseline() => default;
 
+        internal TState DecodeFirstStateBaseline() => GetFirstStateBaseline();
+
         protected virtual void Simulate(ref TState state, float delta) { }
 
         protected override void Rollback(ulong tick)

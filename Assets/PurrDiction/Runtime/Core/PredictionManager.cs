@@ -1621,7 +1621,7 @@ namespace PurrNet.Prediction
         }
 
         private const int InputMtu = 960;
-        private const ulong MaxInputWindow = 32;
+        internal const ulong MaxInputWindow = 32;
 
         // Retain at least 1.6 seconds of history to cover ACK round-trip delay at higher tick rates.
         internal static ulong VerifiedHistoryWindowTicks(int rate)
@@ -1682,7 +1682,7 @@ namespace PurrNet.Prediction
 
         // Stable rosters keep each input at the same ordinal, so index the previous tick only
         // when an entry moved.
-        private static bool TryFindPreviousInputSpan(List<InputHistorySpan> previous, int ordinal,
+        internal static bool TryFindPreviousInputSpan(List<InputHistorySpan> previous, int ordinal,
             PredictedComponentID id, Dictionary<PredictedComponentID, int> indices, ref bool indexed, out int index)
         {
             if (ordinal < previous.Count && previous[ordinal].id.Equals(id))
@@ -4009,7 +4009,7 @@ namespace PurrNet.Prediction
         }
 
         // An input identical to an earlier one of the same tick reads that input's bits.
-        private static bool TryShareSameUploadSpan(BitPacker payload, int entry, PredictedComponentID id,
+        internal static bool TryShareSameUploadSpan(BitPacker payload, int entry, PredictedComponentID id,
             List<InputHistorySpan> curSpans)
         {
             uint distance = Packer<PackedUInt>.Read(payload);
@@ -4021,7 +4021,7 @@ namespace PurrNet.Prediction
         }
 
         // A tick that keeps the previous tick's roster repeats, patches or resends each input in order.
-        private static bool ExpandUploadPatches(BitPacker payload, int blockEnd, uint count,
+        internal static bool ExpandUploadPatches(BitPacker payload, int blockEnd, uint count,
             BitPacker prevExpanded, List<InputHistorySpan> prevSpans, BitPacker curExpanded,
             List<InputHistorySpan> curSpans)
         {
