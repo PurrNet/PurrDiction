@@ -30,6 +30,9 @@ namespace PurrNet.Prediction
         bool _hasViewState;
         private ulong _viewStateTick;
         private bool _viewAwaitsReplaySample;
+        // Verified tick of the last relayed view sample, and whether the view is on that timeline.
+        private ulong _relayViewVerifiedTick;
+        private bool _viewOnRelayTimeline;
         private bool _firstViewUpdate = true;
         public STATE viewState;
 
@@ -87,7 +90,9 @@ namespace PurrNet.Prediction
             _verifiedHistory = null;
             _liveVerifiedThroughTick = 0;
 
-            fullPredictedState.Dispose();
+            if (!StateLifetime.IsUnset(ref fullPredictedState.state))
+                fullPredictedState.state.Dispose();
+            fullPredictedState.prediction.Dispose();
             fullPredictedState = default;
             viewState = default;
         }
@@ -109,11 +114,17 @@ namespace PurrNet.Prediction
             get => ref fullPredictedState.state;
         }
 
+        public override void VisitData(IPredictedDataVisitor visitor)
+        {
+            visitor.VisitState(this, ref fullPredictedState.state);
+        }
+
 
         private void ResetStateToInitialState()
         {
             fullPredictedState.prediction.wasOnSimulationStartCalled = false;
-            fullPredictedState.state.Dispose();
+            if (!StateLifetime.IsUnset(ref fullPredictedState.state))
+                fullPredictedState.state.Dispose();
             fullPredictedState.state = GetInitialState();
         }
 
@@ -276,6 +287,25 @@ namespace PurrNet.Prediction
             world.PrewarmVerifiedStore<FULL_STATE<STATE>>(StoresHistoryInTables);
         }
 
+        internal override void PromoteToServer(PredictionManager world)
+        {
+            base.PromoteToServer(world);
+            _liveVerifiedThroughTick = 0;
+            _relayViewVerifiedTick = 0;
+
+            if (tickModule == null)
+                return;
+
+            // The server keeps a different history window; restart it from the current (entering) state.
+            EnsureStateHistory(world);
+            HistoryClear();
+            HistoryWrite(world.localTick, fullPredictedState.DeepCopy());
+            _verifiedHistory = world.GetVerifiedHistory<FULL_STATE<STATE>>(id, StoresHistoryInTables, out _);
+
+            if (SupportsStateDeltaCaching() && !isEventHandler)
+                _stateDeltaCache ??= new StateDeltaCache<FULL_STATE<STATE>>();
+        }
+
         private void RestartedView(PredictionManager world)
         {
             _viewSpawnTick = world.localTickInContext;
@@ -389,6 +419,13 @@ namespace PurrNet.Prediction
             // One liveness check serves both reads of the manager.
             var manager = predictionManager;
             bool managerAlive = manager;
+
+            if (managerAlive && PresentsRelayedView(manager))
+            {
+                LatchRelayedView(manager, copy);
+                return;
+            }
+
             bool refreshOnly = managerAlive && manager.refreshViewLatchOnly;
             if (!PredictionManager.ShouldReplaceViewLatch(refreshOnly, _hasViewState || _viewAwaitsReplaySample))
             {
@@ -396,12 +433,48 @@ namespace PurrNet.Prediction
                 return;
             }
 
+            if (_viewOnRelayTimeline)
+                LeaveRelayedView();
+
             if (_hasViewState)
                 _viewState.Dispose();
             _viewState = copy;
             _hasViewState = true;
             _viewStateTick = managerAlive ? manager.localTick : 0;
             _viewAwaitsReplaySample = false;
+        }
+
+        private void LatchRelayedView(PredictionManager manager, FULL_STATE<STATE> copy)
+        {
+            if (!manager.TryStampRelayedView(ref _relayViewVerifiedTick, out var stamp))
+            {
+                copy.Dispose();
+                return;
+            }
+
+            // Stamped with its server tick; presented at PredictionManager.relayViewTick. Every new
+            // verified state is its own sample, so a pending one for another tick goes to the
+            // buffer rather than being replaced.
+            if (_hasViewState)
+            {
+                if (_interpolatedState != null && _viewStateTick != stamp)
+                    _interpolatedState.Add(_viewStateTick, _viewState);
+                else _viewState.Dispose();
+            }
+
+            _viewState = copy;
+            _hasViewState = true;
+            _viewStateTick = stamp;
+            _viewAwaitsReplaySample = false;
+            _viewOnRelayTimeline = true;
+        }
+
+        // Relayed samples sit on the server timeline, behind the local head, so the predicted
+        // samples that follow simply continue after them.
+        private void LeaveRelayedView()
+        {
+            _viewOnRelayTimeline = false;
+            _relayViewVerifiedTick = 0;
         }
 
         protected virtual void ModifyRollbackViewState(ref STATE state, float delta, bool accumulateError) { }
@@ -412,6 +485,7 @@ namespace PurrNet.Prediction
                 _viewState.Dispose();
             _viewState = default;
             _hasViewState = false;
+            _relayViewVerifiedTick = 0;
         }
 
         /// <summary>
@@ -455,6 +529,11 @@ namespace PurrNet.Prediction
         /// </summary>
         protected virtual STATE GetFirstStateBaseline() => default;
 
+        internal STATE DecodeFirstStateBaseline() => GetFirstStateBaseline();
+
+        internal void DecodeDeltaState(BitPacker packer, in STATE baseline, ref STATE state)
+            => ReadDeltaState(packer, in baseline, ref state);
+
         protected virtual void Simulate(ref STATE state, float delta) {}
 
         protected virtual void LateSimulate(ref STATE state, float delta) {}
@@ -495,7 +574,8 @@ namespace PurrNet.Prediction
             var baseline = GetFirstStateBaseline();
             DeltaPacker<PredictedIdentityState>.Write(packer, default, fullPredictedState.prediction);
             DeltaPacker<STATE>.Write(packer, baseline, fullPredictedState.state);
-            baseline.Dispose();
+            if (!StateLifetime.IsUnset(ref baseline))
+                baseline.Dispose();
         }
 
 
@@ -563,7 +643,8 @@ namespace PurrNet.Prediction
             var baseline = GetFirstStateBaseline();
             DeltaPacker<PredictedIdentityState>.Write(packer, default, fullPredictedState.prediction);
             DeltaPacker<STATE>.Write(packer, baseline, projectedState);
-            baseline.Dispose();
+            if (!StateLifetime.IsUnset(ref baseline))
+                baseline.Dispose();
         }
 
         internal bool WriteProjectedState(
@@ -936,7 +1017,8 @@ namespace PurrNet.Prediction
                 _hasViewState = false;
             }
 
-            viewState = _interpolatedState.Sample(predictionManager.viewTick).state;
+            var manager = predictionManager;
+            viewState = _interpolatedState.Sample(_viewOnRelayTimeline ? manager.relayViewTick : manager.viewTick).state;
 
             int hooks = viewHooks;
             if (_firstViewUpdate)

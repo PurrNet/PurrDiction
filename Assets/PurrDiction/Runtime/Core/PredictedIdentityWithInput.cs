@@ -22,6 +22,12 @@ namespace PurrNet.Prediction
         private History<INPUT> _inputHistory;
 
         public ref INPUT currentInput => ref _currentInput;
+
+        public override void VisitData(IPredictedDataVisitor visitor)
+        {
+            base.VisitData(visitor);
+            visitor.VisitInput(this, ref _currentInput);
+        }
         private INPUT _currentInput;
 
         public override string ToString()
@@ -45,6 +51,13 @@ namespace PurrNet.Prediction
         {
             base.Setup(manager, world, id, owner);
 
+            EnsureInputHistory(world);
+            DisposeInputStorage();
+        }
+
+        internal override void PromoteToServer(PredictionManager world)
+        {
+            base.PromoteToServer(world);
             EnsureInputHistory(world);
             DisposeInputStorage();
         }
@@ -93,6 +106,18 @@ namespace PurrNet.Prediction
             _currentInput = default;
             _nextInput.Dispose();
             _nextInput = default;
+            _lastInput?.Dispose();
+            _lastInput = null;
+            if (_queuedInput.HasValue)
+            {
+                var queuedInput = _queuedInput.Value;
+                queuedInput.Dispose();
+                _queuedInput = null;
+            }
+        }
+
+        internal override void DropPreviousOwnerInput()
+        {
             _lastInput?.Dispose();
             _lastInput = null;
             if (_queuedInput.HasValue)
@@ -195,7 +220,7 @@ namespace PurrNet.Prediction
                     _queuedInput != null && _queuedInputUploaded && !sanitizesInput);
                 if (_queuedInput == null)
                 {
-                    if (!extrapolate)
+                    if (!extrapolate || !_lastInput.HasValue)
                     {
                         _lastInput?.Dispose();
                         _lastInput = GetDefaultInput();

@@ -17,6 +17,7 @@ namespace PurrNet.Prediction
     [DefaultExecutionOrder(1000)]
     [AddComponentMenu("PurrDiction/Prediction Manager")]
     [PackerDependencies(typeof(NetworkID), typeof(SceneID))]
+    [PurrNet.Recording.DontRecord]
     public partial class PredictionManager : NetworkIdentity
     {
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterAssembliesLoaded)]
@@ -52,6 +53,8 @@ namespace PurrNet.Prediction
         [Header("Lag Compensation")]
         [Tooltip("Longest rewind a client may request when hit tests are resolved against collider rollback history, in seconds. Requests beyond this are clamped on the server. The view interpolation buffer never holds more than 0.1 s, so 0.15 s covers legitimate clients with headroom.")]
         [SerializeField, Min(0f)] private float _maxLagCompensationSeconds = 0.15f;
+        [Tooltip("Longest extra rewind the server applies to colliders a client shows relayed (ServerRelay, including other players' objects under PredictedIfOwned), in seconds. A client shows those about one network delay behind the rest of its view; requests beyond this are clamped.")]
+        [SerializeField, Min(0f)] private float _maxRelayLagCompensationSeconds = 0.5f;
         [Tooltip("Forward every player's view offset in verified frames so clients replay other players' lag-compensated hits with the exact rewind. Costs about 10 bits per player per transcript tick downstream. Off, clients predict other players' hits with an estimated rewind; the server's result is unaffected either way.")]
         [SerializeField] private bool _forwardViewOffsets = true;
 
@@ -593,6 +596,11 @@ namespace PurrNet.Prediction
         protected override void OnEarlySpawn()
         {
             _stableLocalPlayerBlocked = false;
+
+            // Host migration: the world kept from the client spawn is adopted in OnSpawned.
+            if (_worldKeptForPromotion)
+                return;
+
             RegisterScene();
 
             tickRate = networkManager.tickModule.tickRate;
@@ -700,6 +708,20 @@ namespace PurrNet.Prediction
 
         protected override void OnSpawned()
         {
+            if (_worldKeptForPromotion)
+            {
+                _worldKeptForPromotion = false;
+                if (isServer)
+                    AdoptWorldAsServer();
+                else
+                {
+                    CleanupAllSystems();
+                    OnEarlySpawn();
+                }
+            }
+
+            HookMigrationRoster(networkManager);
+
             _tickManager = networkManager.tickModule;
             _tickManager.onPreTick += OnPreTick;
             _tickManager.onPostTick += OnPostTick;
@@ -717,12 +739,158 @@ namespace PurrNet.Prediction
                 _tickManager = null;
             }
 
+            // PurrNet promotes a client by despawning its identities as client and spawning them again as
+            // server. Keep the simulated world through that so the new host continues the match.
+            if (networkManager && networkManager.isPromotingToServer && _systemsCount > 0)
+            {
+                _worldKeptForPromotion = true;
+                return;
+            }
+
+            _worldKeptForPromotion = false;
+            _migrationRejoiners.Clear();
             CleanupAllSystems();
+        }
+
+        private bool _worldKeptForPromotion;
+
+        // Players from the old session that reconnected to this promoted host but do not observe it yet, with the
+        // time they stop being waited for. The NetworkManager forgets them once they join; they only observe
+        // after loading the scene.
+        private readonly Dictionary<PlayerID, double> _migrationRejoiners = new ();
+        private NetworkManager _migrationRosterSource;
+
+        // Hooked from the first spawn and kept through the promotion, since a returning player can join before
+        // this identity spawns again as server.
+        private void HookMigrationRoster(NetworkManager source)
+        {
+            if (_migrationRosterSource == source)
+                return;
+
+            UnhookMigrationRoster();
+            _migrationRosterSource = source;
+            if (!source)
+                return;
+
+            source.onHostMigrationPlayerReturned += OnMigrationPlayerReturned;
+            source.onPlayerLeft += OnMigrationPlayerLeft;
+        }
+
+        private void UnhookMigrationRoster()
+        {
+            if (_migrationRosterSource)
+            {
+                _migrationRosterSource.onHostMigrationPlayerReturned -= OnMigrationPlayerReturned;
+                _migrationRosterSource.onPlayerLeft -= OnMigrationPlayerLeft;
+            }
+
+            _migrationRosterSource = null;
+            _migrationRejoiners.Clear();
+        }
+
+        private void OnMigrationPlayerReturned(PlayerID player)
+        {
+            if (IsObserver(player))
+                return;
+
+            var timeout = _migrationRosterSource ? _migrationRosterSource.hostMigrationRejoinTimeout : 0f;
+            _migrationRejoiners[player] = timeout > 0
+                ? Time.unscaledTimeAsDouble + timeout
+                : double.MaxValue;
+        }
+
+        private void OnMigrationPlayerLeft(PlayerID player, bool asServer)
+        {
+            if (asServer)
+                _migrationRejoiners.Remove(player);
+        }
+
+        /// <summary>
+        /// True on a promoted host while a player from the old session has not reconnected yet
+        /// (NetworkManager.hostMigrationPendingPlayers), or has reconnected but does not observe this
+        /// PredictionManager yet. Treat such a player as present: keep their objects and ownership. How long they
+        /// are waited for, each step, is NetworkManager.hostMigrationRejoinTimeout.
+        /// </summary>
+        public bool IsAwaitingMigrationRejoin(PlayerID player)
+        {
+            if (!networkManager)
+                return false;
+
+            if (networkManager.IsHostMigrationPlayerPending(player))
+                return true;
+
+            if (!_migrationRejoiners.TryGetValue(player, out var deadline))
+                return false;
+
+            if (IsObserver(player) || Time.unscaledTimeAsDouble >= deadline)
+            {
+                _migrationRejoiners.Remove(player);
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Raised on the promoted host once its predicted world has switched to the server role, before the
+        /// first server tick.
+        /// </summary>
+        public event Action onPromotedToServer;
+
+        /// <summary>
+        /// Host migration: the state this client currently has becomes the authoritative state. Every object
+        /// keeps its id, owner and state; only the networking session and the role-dependent setup restart.
+        /// Returning clients receive it as a full frame like any late joiner.
+        /// </summary>
+        private void AdoptWorldAsServer()
+        {
+            cachedIsServer = true;
+            isVerified = false;
+            isReplaying = false;
+            isSimulating = false;
+            isCatchingUpFrames = false;
+            _awaitingFullFrame = false;
+            _pauseAdvanceTicks = 0;
+            localTickInContext = localTick;
+
+            for (var i = _replayFrozenSystems.Count - 1; i >= 0; i--)
+            {
+                var frozen = _replayFrozenSystems[i];
+                if (frozen)
+                    frozen.OnReplayEnd();
+            }
+            _replayFrozenSystems.Clear();
+
+            ResetSessionState();
+
+            for (var i = 0; i < _systemsCount; i++)
+            {
+                var system = _systems[i];
+                try
+                {
+                    system.PromoteToServer(this);
+                    system.lastVerifiedTick = localTick;
+                }
+                catch (Exception e)
+                {
+                    Debug.LogException(e);
+                }
+            }
+
+            try
+            {
+                onPromotedToServer?.Invoke();
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+            }
         }
 
         protected override void OnDestroy()
         {
             ForgetStableLocalPlayer();
+            UnhookMigrationRoster();
             base.OnDestroy();
 
             foreach (var packer in _clientFrames)
@@ -765,6 +933,15 @@ namespace PurrNet.Prediction
             _replayFrozenSystems.Clear();
             _systemsCount = 0;
             _inputHistorySystems = 0;
+            _nextSystemId = 0;
+            localTick = 1;
+            localTickInContext = 1;
+            ResetSessionState();
+        }
+
+        // Everything tied to one network session but not to the simulated world itself.
+        private void ResetSessionState()
+        {
             _nextHistoryResyncRequestAt = 0;
             _historyResyncPending = false;
             _historyResyncRequiredAfterTick = 0;
@@ -780,7 +957,6 @@ namespace PurrNet.Prediction
             DisposeSharedStateSections();
             ClearUploadedInputs();
             ResetLagCompensation();
-            _nextSystemId = 0;
             foreach (var queue in _clientTicks.Values)
                 queue.Clear();
             _clientTicks.Clear();
@@ -788,9 +964,8 @@ namespace PurrNet.Prediction
             foreach (var packer in _clientFrames)
                 packer.Dispose();
             _clientFrames.Clear();
-            localTick = 1;
-            localTickInContext = 1;
             _verifiedServerTick = 0;
+            ResetRelayViewTimeline();
             _verifiedHistoryBaselineFloor = 0;
             _frameApplyHadBaselineFailure = false;
             _lastPerformanceReconcileTime = double.NegativeInfinity;
@@ -1047,6 +1222,7 @@ namespace PurrNet.Prediction
             {
                 _instanceMap.Remove(predictedIdentity.id);
                 _instanceMapVersion++;
+                NoteInputControlEnded(predictedIdentity);
                 _recordDecodeQuarantine.Remove(predictedIdentity.id);
                 _recordFailureLogAt.Remove(predictedIdentity.id);
                 RetireVerifiedStores(predictedIdentity.id);
@@ -1232,7 +1408,11 @@ namespace PurrNet.Prediction
                 PrepareInputs();
 
             if (cachedIsClient)
+            {
                 RecordLocalViewOffset(localTick);
+                if (!cachedIsServer)
+                    RecordLocalRelayOffset(localTick);
+            }
 
             using var ownedIdentities = DisposableList<PredictedIdentity>.Create(_systemsCount);
 
@@ -1284,6 +1464,18 @@ namespace PurrNet.Prediction
                     CapturePhysicsEventHierarchy(localTick);
                     _lastWrittenFrameTick = localTick;
                     WriteInitialFrameToOthers();
+                }
+
+                if (onServerTickReady != null)
+                {
+                    try
+                    {
+                        onServerTickReady(localTick);
+                    }
+                    catch (Exception e)
+                    {
+                        Debug.LogException(e);
+                    }
                 }
             }
 
@@ -1398,6 +1590,7 @@ namespace PurrNet.Prediction
                 if (queue.byTick.Remove(localTick, out var entry))
                 {
                     RecordViewOffset(player, localTick, entry.viewOffset);
+                    RecordRelayOffset(player, localTick, entry.relayOffset);
                     HandleIncomingInput(entry, player, queue);
                     entry.Dispose();
                     queue.lastConsumedTick = localTick;
@@ -1428,7 +1621,7 @@ namespace PurrNet.Prediction
         }
 
         private const int InputMtu = 960;
-        private const ulong MaxInputWindow = 32;
+        internal const ulong MaxInputWindow = 32;
 
         // Retain at least 1.6 seconds of history to cover ACK round-trip delay at higher tick rates.
         internal static ulong VerifiedHistoryWindowTicks(int rate)
@@ -1489,7 +1682,7 @@ namespace PurrNet.Prediction
 
         // Stable rosters keep each input at the same ordinal, so index the previous tick only
         // when an entry moved.
-        private static bool TryFindPreviousInputSpan(List<InputHistorySpan> previous, int ordinal,
+        internal static bool TryFindPreviousInputSpan(List<InputHistorySpan> previous, int ordinal,
             PredictedComponentID id, Dictionary<PredictedComponentID, int> indices, ref bool indexed, out int index)
         {
             if (ordinal < previous.Count && previous[ordinal].id.Equals(id))
@@ -1576,9 +1769,10 @@ namespace PurrNet.Prediction
                 firstTick = localTick;
 
             using var payload = BitPackerPool.Get();
-            PrepareUploadTickBlocks(ownedIdentities);
+            PrepareUploadTickBlocks();
 
             uint tickCount = 0;
+            uint previousRelayOffset = 0;
             UploadTickBlock previous = null;
 
             for (ulong tick = firstTick; tick <= localTick; tick++)
@@ -1600,6 +1794,7 @@ namespace PurrNet.Prediction
 
                 int blockBits = wire.positionInBits;
                 payload.WriteBits(GetUploadViewOffset(tick), ViewOffsetBits);
+                WriteRelayOffset(payload, GetUploadRelayOffset(tick), ref previousRelayOffset, previous == null);
                 Packer<PackedUInt>.Write(payload, (uint)blockBits);
                 Packer<PackedUInt>.Write(payload, (uint)entry.spans.Count);
                 payload.WriteBitsWithoutConsumingIt(wire, blockBits);
@@ -1620,7 +1815,9 @@ namespace PurrNet.Prediction
         }
 
         // Upload windows overlap by all but one tick and a tick's inputs are final once it has
-        // run, so each tick is encoded once and reused while the owned roster is unchanged.
+        // run, so each tick is encoded once with the roster it ran with and resent unchanged.
+        // The server decodes an upload against the newest tick it already accepted, so a sent
+        // tick must never be rebuilt: an owned roster change only shapes the ticks after it.
         private sealed class UploadTickBlock
         {
             public ulong tick;
@@ -1636,50 +1833,20 @@ namespace PurrNet.Prediction
         }
 
         private UploadTickBlock[] _uploadTickBlocks;
-        private readonly List<PredictedIdentity> _uploadRoster = new ();
-        private readonly List<PredictedComponentID> _uploadRosterIds = new ();
         private uint _uploadTickBlockStamp;
 
-        private void PrepareUploadTickBlocks(DisposableList<PredictedIdentity> owned)
+        private void PrepareUploadTickBlocks()
         {
-            if (_uploadTickBlocks == null)
-            {
-                _uploadTickBlocks = new UploadTickBlock[MaxInputWindow + 1];
-                for (var i = 0; i < _uploadTickBlocks.Length; i++)
-                    _uploadTickBlocks[i] = new UploadTickBlock();
-            }
-
-            int matched = 0;
-            bool same = true;
-            for (var i = 0; i < owned.Count && same; i++)
-            {
-                var identity = owned[i];
-                if (!identity || !identity.hasInput)
-                    continue;
-                same = matched < _uploadRoster.Count &&
-                       ReferenceEquals(_uploadRoster[matched], identity) &&
-                       _uploadRosterIds[matched].Equals(identity.id);
-                matched++;
-            }
-
-            if (same && matched == _uploadRoster.Count)
+            if (_uploadTickBlocks != null)
                 return;
 
-            InvalidateUploadTickBlocks();
-            for (var i = 0; i < owned.Count; i++)
-            {
-                var identity = owned[i];
-                if (!identity || !identity.hasInput)
-                    continue;
-                _uploadRoster.Add(identity);
-                _uploadRosterIds.Add(identity.id);
-            }
+            _uploadTickBlocks = new UploadTickBlock[MaxInputWindow + 1];
+            for (var i = 0; i < _uploadTickBlocks.Length; i++)
+                _uploadTickBlocks[i] = new UploadTickBlock();
         }
 
         private void InvalidateUploadTickBlocks()
         {
-            _uploadRoster.Clear();
-            _uploadRosterIds.Clear();
             if (_uploadTickBlocks == null)
                 return;
             for (var i = 0; i < _uploadTickBlocks.Length; i++)
@@ -2258,6 +2425,41 @@ namespace PurrNet.Prediction
         /// Also fires during rollback resimulation, after identity simulation and before late simulation.
         /// </summary>
         public event Action onAfterPhysicsPass;
+
+        /// <summary>
+        /// Server only. Invoked once per authoritative tick, after every identity saved its state for the tick
+        /// and every input for the tick was resolved, and before the tick is simulated. Reading identities here
+        /// (see <see cref="identityCount"/> and <see cref="PredictedIdentity.VisitData"/>) yields the
+        /// state the tick starts from and the input it applies. Never fires during rollback.
+        /// </summary>
+        public event Action<ulong> onServerTickReady;
+
+        /// <summary>
+        /// Number of registered predicted identities. Index them with <see cref="GetIdentityAt"/>.
+        /// </summary>
+        public int identityCount => _systemsCount;
+
+        /// <summary>
+        /// The registered identity at <paramref name="index"/>, ordered by object id then component id.
+        /// </summary>
+        public PredictedIdentity GetIdentityAt(int index) => _systems[index];
+
+        /// <summary>
+        /// How many ticks behind <paramref name="tick"/> the given player's screen was when they produced
+        /// their input for that tick. Known on the server for players whose input arrived for the tick,
+        /// and for the local player.
+        /// </summary>
+        public bool TryGetPlayerViewOffset(PlayerID player, ulong tick, out double viewOffsetTicks)
+        {
+            if (TryGetViewOffset(player, tick, out var quantized))
+            {
+                viewOffsetTicks = DequantizeViewOffset(quantized);
+                return true;
+            }
+
+            viewOffsetTicks = 0;
+            return false;
+        }
 
         private void DoPhysicsPass(PredictionPerformanceTelemetry.PassScope performance)
         {
@@ -2977,6 +3179,7 @@ namespace PurrNet.Prediction
                             SimulateFrame(frame.serverTick, HistorySaveMode.VerifiedFrame);
                             SaveEnteringState(frame.serverTick + 1);
                             _savedEnteringStateTick = frame.serverTick + 1;
+                            CaptureRelayedColliders(frame.serverTick + 1);
                             _verifiedServerTick = frame.serverTick;
                             CarryVerifiedInputs(frame.serverTick);
                         }
@@ -2994,6 +3197,7 @@ namespace PurrNet.Prediction
                             SimulateFrame(frame.serverTick, HistorySaveMode.VerifiedFrame);
                             SaveEnteringState(frame.serverTick + 1);
                             _savedEnteringStateTick = frame.serverTick + 1;
+                            CaptureRelayedColliders(frame.serverTick + 1);
                         }
                         catch (Exception error)
                         {
@@ -3493,6 +3697,8 @@ namespace PurrNet.Prediction
             public BitPacker inputPacket;
             public ulong clientTick;
             public uint viewOffset;
+            /// <summary>Quantized ticks the client presented relayed objects behind its view.</summary>
+            public uint relayOffset;
             // Where each input's bits sit in inputPacket; identical inputs share one span's bits.
             internal List<InputHistorySpan> spans;
 
@@ -3528,6 +3734,10 @@ namespace PurrNet.Prediction
             internal ulong expandedTailTick;
             internal bool hasExpandedTail;
 
+            // The object of the last rejected input, so a stale object is reported once, not every tick.
+            internal PredictedObjectID lastRejectedObject;
+            internal bool hasRejectedObject;
+
             public void Clear()
             {
                 foreach (var entry in byTick.Values)
@@ -3539,6 +3749,7 @@ namespace PurrNet.Prediction
                 hasPendingInputSlack = false;
                 hasExpandedTail = false;
                 expandedTailSpans.Clear();
+                hasRejectedObject = false;
             }
         }
 
@@ -3655,6 +3866,7 @@ namespace PurrNet.Prediction
                 curSpans.Clear();
 
                 uint startIndex = 0;
+                uint relayOffset = 0;
                 if (ticks.hasExpandedTail && ticks.expandedTailTick >= firstTick &&
                     ticks.expandedTailTick < firstNeededTick)
                 {
@@ -3662,6 +3874,7 @@ namespace PurrNet.Prediction
                     for (uint i = 0; i < startIndex; i++)
                     {
                         payload.ReadBits(ViewOffsetBits);
+                        ReadRelayOffset(payload, ref relayOffset, i == 0);
                         PackedUInt skippedBits = default;
                         Packer<PackedUInt>.Read(payload, ref skippedBits);
                         Packer<PackedUInt>.Read(payload);
@@ -3675,6 +3888,7 @@ namespace PurrNet.Prediction
                 {
                     uint viewOffset = ClampViewOffset(
                         (uint)payload.ReadBits(ViewOffsetBits), maxLagCompensationTicks);
+                    ReadRelayOffset(payload, ref relayOffset, i == 0);
                     PackedUInt blockBits = default;
                     Packer<PackedUInt>.Read(payload, ref blockBits);
                     PackedUInt count = default;
@@ -3771,6 +3985,7 @@ namespace PurrNet.Prediction
                             inputPacket = slice,
                             clientTick = tick,
                             viewOffset = viewOffset,
+                            relayOffset = relayOffset,
                             spans = spans
                         };
                     }
@@ -3794,7 +4009,7 @@ namespace PurrNet.Prediction
         }
 
         // An input identical to an earlier one of the same tick reads that input's bits.
-        private static bool TryShareSameUploadSpan(BitPacker payload, int entry, PredictedComponentID id,
+        internal static bool TryShareSameUploadSpan(BitPacker payload, int entry, PredictedComponentID id,
             List<InputHistorySpan> curSpans)
         {
             uint distance = Packer<PackedUInt>.Read(payload);
@@ -3806,7 +4021,7 @@ namespace PurrNet.Prediction
         }
 
         // A tick that keeps the previous tick's roster repeats, patches or resends each input in order.
-        private static bool ExpandUploadPatches(BitPacker payload, int blockEnd, uint count,
+        internal static bool ExpandUploadPatches(BitPacker payload, int blockEnd, uint count,
             BitPacker prevExpanded, List<InputHistorySpan> prevSpans, BitPacker curExpanded,
             List<InputHistorySpan> curSpans)
         {
@@ -3898,18 +4113,68 @@ namespace PurrNet.Prediction
                         inputPacket.SetBitPosition(span.bitOrigin);
                         system.QueueInput(inputPacket, sender);
                     }
-                    else
-                    {
-                        PurrLogger.LogWarning(
-                            $"Input entry {i}/{count} rejected from {sender}: id={pid} known={_instanceMap.ContainsKey(pid)} " +
-                            $"owner={(system ? system.owner?.ToString() ?? "none" : "n/a")}; skipping remainder of the block.");
-                        break;
-                    }
+                    // Every input has its own span, so a rejected one does not cost the sender the rest.
+                    else ReportRejectedInput(sender, queue, pid, known ? system : null);
                 }
             }
             catch
             {
                 /* ignored */
+            }
+        }
+
+        // Tick at which the server deleted an input identity or took it from its owner. The client keeps
+        // sending that input until the frame reaches it, so rejections right after are expected.
+        private readonly Dictionary<PredictedComponentID, ulong> _inputControlEndedAt = new(PredictionIdComparers.Components);
+        private readonly List<PredictedComponentID> _inputControlPruneScratch = new();
+        private int _inputControlPruneAt = 64;
+
+        internal void NoteInputControlEnded(PredictedIdentity system)
+        {
+            if (!cachedIsServer || !system.hasInput)
+                return;
+
+            if (_inputControlEndedAt.Count >= _inputControlPruneAt)
+            {
+                ulong window = verifiedHistoryWindowTicks;
+                foreach (var pair in _inputControlEndedAt)
+                {
+                    if (localTick - pair.Value > window)
+                        _inputControlPruneScratch.Add(pair.Key);
+                }
+
+                for (var i = 0; i < _inputControlPruneScratch.Count; i++)
+                    _inputControlEndedAt.Remove(_inputControlPruneScratch[i]);
+                _inputControlPruneScratch.Clear();
+                _inputControlPruneAt = Math.Max(64, _inputControlEndedAt.Count * 2);
+            }
+
+            _inputControlEndedAt[system.id] = localTick;
+        }
+
+        private void ReportRejectedInput(PlayerID sender, InputQueue queue, PredictedComponentID pid, PredictedIdentity system)
+        {
+            if (_inputControlEndedAt.TryGetValue(pid, out var endedAt) && localTick - endedAt <= verifiedHistoryWindowTicks)
+                return;
+
+            if (queue.hasRejectedObject && queue.lastRejectedObject.Equals(pid.objectId))
+                return;
+
+            queue.hasRejectedObject = true;
+            queue.lastRejectedObject = pid.objectId;
+
+            if (system)
+            {
+                PurrLogger.LogWarning(
+                    $"Ignoring input from {sender} for '{system.name}' ({pid}): it is controlled by " +
+                    $"{system.owner?.ToString() ?? "the server"}, not by {sender}.", system);
+            }
+            else
+            {
+                PurrLogger.LogWarning(
+                    $"Ignoring input from {sender} for {pid}: the server has no such object. The client most likely " +
+                    "created it on its own, for example with hierarchy.Create outside Simulate, and the next server " +
+                    "state removes it there.");
             }
         }
 
@@ -3979,6 +4244,7 @@ namespace PurrNet.Prediction
             {
                 var dt = Time.unscaledDeltaTime;
                 AdvanceViewClock(dt);
+                AdvanceRelayViewOffset(dt);
                 for (var i = 0; i < _systemsCount; i++)
                     _systems[i].RunUpdateView(dt);
             }

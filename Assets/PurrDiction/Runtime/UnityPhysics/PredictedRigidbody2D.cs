@@ -122,6 +122,47 @@ namespace PurrNet.Prediction
                 RestoreDefaultPhysicsMode();
             _appliedKinematicPolicy = PredictionPolicy.FullPrediction;
             ApplyEffectiveKinematic();
+            SetOneWayHistory(!isServer);
+        }
+
+        private OneWayContactHistory2D _oneWayHistory;
+        private PredictionManager _oneWayManager;
+
+        // Only a client restores bodies into one-way platforms; the server never rolls back.
+        private void SetOneWayHistory(bool enabled)
+        {
+            if (_oneWayManager && (!enabled || _oneWayManager != predictionManager))
+            {
+                _oneWayManager.onAfterPhysicsPass -= OneWayAfterStep;
+                _oneWayManager = null;
+            }
+
+            if (!enabled || !predictionManager)
+            {
+                _oneWayHistory?.Clear();
+                return;
+            }
+
+            _oneWayHistory ??= new OneWayContactHistory2D(_rigidbody, Mathf.Max(1, predictionManager.tickRate * 10));
+            if (_oneWayManager)
+                return;
+            _oneWayManager = predictionManager;
+            _oneWayManager.onAfterPhysicsPass += OneWayAfterStep;
+        }
+
+        private void OneWayAfterStep() => _oneWayHistory?.AfterStep();
+
+        internal override void Rollback(ulong tick)
+        {
+            base.Rollback(tick);
+            if (_oneWayManager)
+                _oneWayHistory.Restore(tick);
+        }
+
+        internal override void ReleasePredictionStateForPool()
+        {
+            SetOneWayHistory(false);
+            base.ReleasePredictionStateForPool();
         }
 
         private void ApplyEffectiveKinematic()
@@ -144,6 +185,22 @@ namespace PurrNet.Prediction
                 RestoreAuthoritativePhysicsState();
         }
 
+        internal override void PromoteToServer(PredictionManager world)
+        {
+            base.PromoteToServer(world);
+            if (!_rigidbody)
+                return;
+
+            if (_replayFrozen)
+                ClearStaleFreeze();
+            SetOneWayHistory(false);
+
+            // The server simulates every body; undo the client-only relay kinematic switch.
+            if (_appliedKinematicPolicy == PredictionPolicy.ServerRelay)
+                RestoreAuthoritativePhysicsState();
+            _appliedKinematicPolicy = PredictionPolicy.FullPrediction;
+        }
+
         internal override void SyncEffectivePolicySideEffects()
         {
             if (TracksEffectivePolicyChanges())
@@ -153,8 +210,55 @@ namespace PurrNet.Prediction
         private void ForceRelayKinematic()
         {
             _rigidbody.bodyType = RigidbodyType2D.Kinematic;
-            linearVelocity = default;
-            angularVelocity = 0f;
+            StopRelayBody();
+            SetRelayVelocityGuard(true);
+        }
+
+        // Unlike a kinematic 3D Rigidbody, a kinematic Rigidbody2D still moves by its velocity in every
+        // physics step. A relayed body is posed from verified state only, so it must never carry velocity
+        // into the client's predicted or replayed steps.
+        private bool isRelayKinematic => !isServer && _relayVelocityGuardManager &&
+                                         _rigidbody.bodyType == RigidbodyType2D.Kinematic;
+
+        private PredictionManager _relayVelocityGuardManager;
+
+        private void SetRelayVelocityGuard(bool enabled)
+        {
+            if (enabled)
+            {
+                if (_relayVelocityGuardManager || !predictionManager)
+                    return;
+                _relayVelocityGuardManager = predictionManager;
+                _relayVelocityGuardManager.onBeforePhysicsPass += StopRelayBodyBeforePhysics;
+            }
+            else if (_relayVelocityGuardManager)
+            {
+                _relayVelocityGuardManager.onBeforePhysicsPass -= StopRelayBodyBeforePhysics;
+                _relayVelocityGuardManager = null;
+            }
+        }
+
+        private void StopRelayBodyBeforePhysics()
+        {
+            if (_rigidbody && _rigidbody.bodyType == RigidbodyType2D.Kinematic)
+                StopRelayBody();
+        }
+
+        private void StopRelayBody()
+        {
+#if UNITY_6000
+            _rigidbody.linearVelocity = default;
+#else
+            _rigidbody.velocity = default;
+#endif
+            _rigidbody.angularVelocity = 0f;
+        }
+
+        protected override void OnDestroy()
+        {
+            SetRelayVelocityGuard(false);
+            SetOneWayHistory(false);
+            base.OnDestroy();
         }
 
         private void ClearStaleFreeze()
@@ -170,11 +274,13 @@ namespace PurrNet.Prediction
 
         private void RestoreDefaultPhysicsMode()
         {
+            SetRelayVelocityGuard(false);
             _rigidbody.bodyType = _defaultBodyType;
         }
 
         private void RestoreAuthoritativePhysicsState()
         {
+            SetRelayVelocityGuard(false);
             ref var state = ref currentState;
             var bodyType = (RigidbodyType2D)state.bodyType;
             _rigidbody.bodyType = bodyType;
@@ -263,6 +369,8 @@ namespace PurrNet.Prediction
         internal override void SaveStateInHistory(ulong tick)
         {
             base.SaveStateInHistory(tick);
+            if (_oneWayManager)
+                _oneWayHistory.Record(tick);
 
             if (isServer || !UsesSoftCorrectionTimeline())
                 return;
@@ -559,8 +667,9 @@ namespace PurrNet.Prediction
 
             set
             {
-                // Unity warns when velocity is assigned to a static body.
-                if (_rigidbody.bodyType == RigidbodyType2D.Static)
+                // Unity warns when velocity is assigned to a static body. A relayed body ignores
+                // velocity like a kinematic 3D PredictedRigidbody does.
+                if (_rigidbody.bodyType == RigidbodyType2D.Static || isRelayKinematic)
                     return;
 
 #if UNITY_6000
@@ -583,7 +692,7 @@ namespace PurrNet.Prediction
             set
             {
                 // Unity warns when velocity is assigned to a static body.
-                if (_rigidbody.bodyType == RigidbodyType2D.Static)
+                if (_rigidbody.bodyType == RigidbodyType2D.Static || isRelayKinematic)
                     return;
 
                 _rigidbody.angularVelocity = value;

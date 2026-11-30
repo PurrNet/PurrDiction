@@ -147,11 +147,14 @@ namespace PurrNet.Prediction
         {
             _viewState?.Dispose();
             _viewState = null;
+            _relayViewVerifiedTick = 0;
 
             _interpolatedState?.Teleport(viewTeleportTick, default);
             _stateHistory?.Clear();
 
-            fullPredictedState.Dispose();
+            if (!StateLifetime.IsUnset(ref fullPredictedState.state))
+                fullPredictedState.state.Dispose();
+            fullPredictedState.prediction.Dispose();
             fullPredictedState = default;
             viewState = default;
         }
@@ -180,7 +183,8 @@ namespace PurrNet.Prediction
         private void ResetStateToInitialState()
         {
             fullPredictedState.prediction.wasOnSimulationStartCalled = false;
-            fullPredictedState.state.Dispose();
+            if (!StateLifetime.IsUnset(ref fullPredictedState.state))
+                fullPredictedState.state.Dispose();
             fullPredictedState.state = GetInitialState();
         }
 
@@ -217,11 +221,26 @@ namespace PurrNet.Prediction
 
             _viewState?.Dispose();
             _viewState = null;
+            _relayViewVerifiedTick = 0;
 
             _stateHistory?.Clear();
             if (!HasStateHistoryFor(world))
                 _stateHistory = new History<FULL_STATE<STATE>>(world.tickRate * 10);
             _stateHistory.Write(0, fullPredictedState.DeepCopy());
+        }
+
+        internal override void PromoteToServer(PredictionManager world)
+        {
+            base.PromoteToServer(world);
+            _relayViewVerifiedTick = 0;
+
+            if (tickModule == null)
+                return;
+
+            _stateHistory?.Clear();
+            if (!HasStateHistoryFor(world))
+                _stateHistory = new History<FULL_STATE<STATE>>(world.tickRate * 10);
+            _stateHistory.Write(world.localTick, fullPredictedState.DeepCopy());
         }
 
         private static int ViewBufferCapacity(PredictionManager world)
@@ -287,22 +306,60 @@ namespace PurrNet.Prediction
         }
 
         FULL_STATE<STATE>? _viewState;
+        // Verified tick of the last relayed view sample, and whether the view is on that timeline.
+        private ulong _relayViewVerifiedTick;
+        private bool _viewOnRelayTimeline;
 
         public override void UpdateRollbackInterpolationState(float delta, bool accumulateError)
         {
             var copy = fullPredictedState.DeepCopy();
             ModifyRollbackViewState(ref copy.state, delta, accumulateError);
 
-            bool refreshOnly = predictionManager && predictionManager.refreshViewLatchOnly;
+            var manager = predictionManager;
+            bool managerAlive = manager;
+            if (managerAlive && PresentsRelayedView(manager))
+            {
+                LatchRelayedView(manager, copy);
+                return;
+            }
+
+            bool refreshOnly = managerAlive && manager.refreshViewLatchOnly;
             if (!PredictionManager.ShouldReplaceViewLatch(refreshOnly, _viewState.HasValue))
             {
                 copy.Dispose();
                 return;
             }
 
+            if (_viewOnRelayTimeline)
+            {
+                _viewOnRelayTimeline = false;
+                _relayViewVerifiedTick = 0;
+            }
+
             _viewState?.Dispose();
             _viewState = copy;
-            _viewStateTick = predictionManager ? predictionManager.localTick : 0;
+            _viewStateTick = managerAlive ? manager.localTick : 0;
+        }
+
+        // See PredictedIdentity<STATE>.LatchRelayedView.
+        private void LatchRelayedView(PredictionManager manager, FULL_STATE<STATE> copy)
+        {
+            if (!manager.TryStampRelayedView(ref _relayViewVerifiedTick, out var stamp))
+            {
+                copy.Dispose();
+                return;
+            }
+
+            if (_viewState.HasValue)
+            {
+                if (_interpolatedState != null && _viewStateTick != stamp)
+                    _interpolatedState.Add(_viewStateTick, _viewState.Value);
+                else _viewState.Value.Dispose();
+            }
+
+            _viewState = copy;
+            _viewStateTick = stamp;
+            _viewOnRelayTimeline = true;
         }
 
         protected virtual void ModifyRollbackViewState(ref STATE state, float delta, bool accumulateError) { }
@@ -317,6 +374,8 @@ namespace PurrNet.Prediction
         /// fields may be shared into the decoded state, so that copy is not disposed.
         /// </summary>
         protected virtual STATE GetFirstStateBaseline() => default;
+
+        internal STATE DecodeFirstStateBaseline() => GetFirstStateBaseline();
 
         internal override void Rollback(ulong tick)
         {
@@ -344,7 +403,8 @@ namespace PurrNet.Prediction
             var baseline = GetFirstStateBaseline();
             DeltaPacker<PredictedIdentityState>.Write(packer, default, state.prediction);
             DeltaPacker<STATE>.Write(packer, baseline, state.state);
-            baseline.Dispose();
+            if (!StateLifetime.IsUnset(ref baseline))
+                baseline.Dispose();
         }
 
         internal override void ReadFirstState(ulong tick, BitPacker packer, ulong serverTick)
@@ -400,7 +460,8 @@ namespace PurrNet.Prediction
                 _viewState = null;
             }
 
-            viewState = _interpolatedState.Sample(predictionManager.viewTick).state;
+            var manager = predictionManager;
+            viewState = _interpolatedState.Sample(_viewOnRelayTimeline ? manager.relayViewTick : manager.viewTick).state;
 
             if (_firstViewUpdate)
             {

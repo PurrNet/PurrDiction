@@ -248,12 +248,57 @@ public class PredictionBootstrap : Scenario
             return;
         }
 
+        if (CommandLineUtils.HasFlag("-clientCreateScenarioOnly"))
+        {
+            _scenarios = new Scenario[]
+            {
+                this,
+                gameObject.AddComponent<ClientCreateScenario>()
+            };
+            _results = new ScenarioDetails?[_scenarios.Length];
+            return;
+        }
+
+        if (CommandLineUtils.HasFlag("-ownershipSwapScenarioOnly"))
+        {
+            _scenarios = new Scenario[]
+            {
+                this,
+                gameObject.AddComponent<OwnershipSwapScenario>(),
+                gameObject.AddComponent<ServerOwnershipSwapScenario>()
+            };
+            _results = new ScenarioDetails?[_scenarios.Length];
+            return;
+        }
+
+        if (CommandLineUtils.HasFlag("-relayViewScenarioOnly"))
+        {
+            _scenarios = new Scenario[]
+            {
+                this,
+                gameObject.AddComponent<RelayViewSmoothnessScenario>()
+            };
+            _results = new ScenarioDetails?[_scenarios.Length];
+            return;
+        }
+
         if (CommandLineUtils.HasFlag("-localPhysicsScenarioOnly"))
         {
             _scenarios = new Scenario[]
             {
                 this,
                 gameObject.AddComponent<LocalPhysicsSmoothnessScenario>()
+            };
+            _results = new ScenarioDetails?[_scenarios.Length];
+            return;
+        }
+
+        if (CommandLineUtils.HasFlag("-oneWayPlatformScenarioOnly"))
+        {
+            _scenarios = new Scenario[]
+            {
+                this,
+                gameObject.AddComponent<OneWayPlatformScenario>()
             };
             _results = new ScenarioDetails?[_scenarios.Length];
             return;
@@ -313,6 +358,14 @@ public class PredictionBootstrap : Scenario
             return;
         }
 
+        // Ends the session: the old server leaves and a client continues as host. Run on its own, with -role server.
+        if (CommandLineUtils.HasFlag("-hostMigrationScenarioOnly"))
+        {
+            _scenarios = new Scenario[] { this, gameObject.AddComponent<HostMigrationScenario>() };
+            _results = new ScenarioDetails?[_scenarios.Length];
+            return;
+        }
+
         if (CommandLineUtils.HasFlag("-includeHistoryStressScenario"))
             gameObject.AddComponent<HistoryStressScenario>();
 
@@ -328,12 +381,14 @@ public class PredictionBootstrap : Scenario
         gameObject.AddComponent<MirroredTargetRpcScenario>();
         gameObject.AddComponent<OwnerSyncVarScenario>();
         gameObject.AddComponent<LocalPhysicsSmoothnessScenario>();
+        gameObject.AddComponent<OneWayPlatformScenario>();
         gameObject.AddComponent<PreSpawnHookScenario>();
         gameObject.AddComponent<TickAgreementScenario>();
         gameObject.AddComponent<DeterministicGauntletScenario>();
         gameObject.AddComponent<CliffRecoveryScenario>();
         gameObject.AddComponent<ViewPhaseScenario>();
         gameObject.AddComponent<LagCompensationScenario>();
+        gameObject.AddComponent<RelayViewSmoothnessScenario>();
 
         bool policyRegressionsOnly = CommandLineUtils.HasFlag("-policyRegressionScenariosOnly");
         var policyRegressionScenarios = AddPolicyRegressionScenarios();
@@ -615,6 +670,22 @@ public class PredictionBootstrap : Scenario
 
             _networkManager.transport = localTransport;
             Debug.Log("[PredictionTests] Selected LocalTransport from -localTransport");
+            return;
+        }
+
+        // PurrTransport through a relay at the given balancer (for example a local PurrLay), used by the
+        // host migration scenario's relay mode.
+        if (CommandLineUtils.TryGetArgument("-relayMaster", out var relayMaster) && !string.IsNullOrEmpty(relayMaster))
+        {
+            var relay = _networkManager.GetComponent<PurrTransport>();
+            if (!relay)
+                relay = _networkManager.gameObject.AddComponent<PurrTransport>();
+            relay.masterServer = relayMaster;
+            relay.roomName = CommandLineUtils.TryGetArgument("-relayRoom", out var room) && !string.IsNullOrEmpty(room)
+                ? room
+                : "prediction-tests";
+            _networkManager.transport = relay;
+            Debug.Log($"[PredictionTests] Selected PurrTransport via {relayMaster}, room {relay.roomName}");
             return;
         }
 
