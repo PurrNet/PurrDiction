@@ -529,6 +529,11 @@ namespace PurrNet.Prediction
         /// </summary>
         protected virtual STATE GetFirstStateBaseline() => default;
 
+        internal STATE DecodeFirstStateBaseline() => GetFirstStateBaseline();
+
+        internal void DecodeDeltaState(BitPacker packer, in STATE baseline, ref STATE state)
+            => ReadDeltaState(packer, in baseline, ref state);
+
         protected virtual void Simulate(ref STATE state, float delta) {}
 
         protected virtual void LateSimulate(ref STATE state, float delta) {}

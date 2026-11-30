@@ -375,6 +375,8 @@ namespace PurrNet.Prediction
         /// </summary>
         protected virtual STATE GetFirstStateBaseline() => default;
 
+        internal STATE DecodeFirstStateBaseline() => GetFirstStateBaseline();
+
         internal override void Rollback(ulong tick)
         {
             if (!_stateHistory.ReadOrPrevious(tick, out var state))
