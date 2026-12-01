@@ -36,6 +36,9 @@ namespace PurrNet.Prediction
         protected virtual void UpdateInput(ref INPUT input) { }
 
         private INPUT? _lastInput;
+        // First tick this identity prepared its own input since it last changed owner; inputs before it
+        // belong to a previous owner, which the server does not extrapolate from.
+        private ulong? _firstOwnInputTick;
         private INPUT _nextInput;
 
         internal override void Setup(NetworkManager manager, PredictionManager world, PredictedComponentID id, PlayerID? owner)
@@ -82,6 +85,7 @@ namespace PurrNet.Prediction
             _nextInput = default;
             _lastInput?.Dispose();
             _lastInput = null;
+            _firstOwnInputTick = null;
             if (_queuedInput.HasValue)
             {
                 var queuedInput = _queuedInput.Value;
@@ -94,6 +98,7 @@ namespace PurrNet.Prediction
         {
             _lastInput?.Dispose();
             _lastInput = null;
+            _firstOwnInputTick = null;
             if (_queuedInput.HasValue)
             {
                 var queuedInput = _queuedInput.Value;
@@ -128,7 +133,7 @@ namespace PurrNet.Prediction
         {
             if (IsOwner())
             {
-                return !_inputHistory.TryGet(tick, out var input) ? GetDefaultInput() : PurrCopy<INPUT>.Copy(input);
+                return _inputHistory.TryGet(tick, out var input) ? PurrCopy<INPUT>.Copy(input) : GetMissingOwnInput(tick);
             }
 
             switch (_extrapolateInput)
@@ -147,6 +152,20 @@ namespace PurrNet.Prediction
                     return PurrCopy<INPUT>.Copy(input);
                 default: return GetDefaultInput();
             }
+        }
+
+        // A client that moves its lead ahead skips ticks, so it never prepared or sent input for them. The
+        // server extrapolates those from the last input it received, so the owner predicts them the same way.
+        private INPUT GetMissingOwnInput(ulong tick)
+        {
+            var manager = predictionManager;
+            if (!manager || !manager.extrapolateMissingInputs || !_firstOwnInputTick.HasValue ||
+                tick < _firstOwnInputTick.Value || !_inputHistory.ReadOrPrevious(tick, out var previous))
+                return GetDefaultInput();
+
+            var copy = PurrCopy<INPUT>.Copy(previous);
+            ModifyExtrapolatedInput(ref copy);
+            return copy;
         }
 
         protected virtual void LateSimulate(INPUT input, ref STATE state, sfloat delta) {}
@@ -169,6 +188,7 @@ namespace PurrNet.Prediction
                 SanitizeInput(ref _nextInput);
                 _lastInput?.Dispose();
                 _lastInput = _nextInput;
+                _firstOwnInputTick ??= tick;
                 _inputHistory.Write(tick, Packer.Copy(_nextInput));
                 _nextInput = GetDefaultInput();
                 ConsumeUploadedInputBits(tick, false);
@@ -178,13 +198,7 @@ namespace PurrNet.Prediction
                 ConsumeUploadedInputBits(tick, _queuedInput != null);
                 if (_queuedInput == null)
                 {
-                    if (!extrapolate || !_lastInput.HasValue)
-                    {
-                        _lastInput?.Dispose();
-                        _lastInput = GetDefaultInput();
-                    }
-
-                    _inputHistory.Write(tick, Packer.Copy(_lastInput.GetValueOrDefault()));
+                    _inputHistory.Write(tick, GetMissingServerInput(extrapolate));
                     return;
                 }
 
@@ -195,6 +209,25 @@ namespace PurrNet.Prediction
                 _inputHistory.Write(tick, Packer.Copy(input));
                 _queuedInput = null;
             }
+        }
+
+        // A tick the owner sent no input for is extrapolated from the last received input, the same way
+        // clients extrapolate remote players, so one-shot inputs reset in ModifyExtrapolatedInput do not repeat.
+        // _lastInput keeps the received input, so the modification is applied once rather than compounding.
+        private INPUT GetMissingServerInput(bool extrapolate)
+        {
+            if (!extrapolate)
+            {
+                _lastInput?.Dispose();
+                _lastInput = null;
+            }
+
+            if (!_lastInput.HasValue)
+                return GetDefaultInput();
+
+            var input = Packer.Copy(_lastInput.Value);
+            ModifyExtrapolatedInput(ref input);
+            return input;
         }
 
         protected virtual void Update()

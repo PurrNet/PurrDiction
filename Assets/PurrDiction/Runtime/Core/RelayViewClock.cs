@@ -12,7 +12,7 @@ namespace PurrNet.Prediction
     /// </summary>
     internal sealed class RelayViewClock
     {
-        internal const double DefaultCoverage = 0.95d;
+        internal const double DefaultCoverage = 0.99d;
         internal const double DefaultMaxCatchUp = 0.25d;
 
         /// <summary>

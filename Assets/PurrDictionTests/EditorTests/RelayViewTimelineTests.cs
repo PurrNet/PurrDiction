@@ -199,37 +199,40 @@ namespace PurrNet.Prediction.Tests.Editor
         [TestCase(6, 15d)] // Default rewind cap at 30 Hz, with a burst that fits inside it.
         public void AfterABurstTheViewCatchesUpByPlayingFasterInsteadOfJumping(int burstLength, double rewindCap)
         {
+            // The burst is more frames than the coverage leaves out, so the cushion covers it while it is in the
+            // lateness window. When it leaves, the view plays the extra delay off faster rather than jumping.
             double resumeAt = 400 + burstLength + NormalLateness;
+            double windowEnds = resumeAt + RelayViewClock.WindowSeconds * TickRate;
             var link = new Link(Bursts(400, Once, (ulong)burstLength)) { cap = rewindCap };
             link.RunUntil(399);
             double settled = link.delay;
             bool playedFaster = false;
 
-            while (link.now < resumeAt + 3 * TickRate)
+            while (link.now < windowEnds + 3 * TickRate)
             {
                 link.Step();
                 Assert.That(link.step, Is.LessThanOrEqualTo(1.25d * Frame + 1e-9), $"jumped at {link.now}");
                 AssertRewindMatchesView(link);
-                if (link.now > resumeAt && link.now < resumeAt + 8 && link.step > 1.1d * Frame)
+                if (link.now > resumeAt && link.step > 1.1d * Frame)
                     playedFaster = true;
             }
 
-            Assert.That(playedFaster, Is.True, "the backlog should play through faster than real time");
-            Assert.That(link.delay, Is.EqualTo(settled).Within(1d), "three seconds on, the delay before the burst");
+            Assert.That(playedFaster, Is.True, "the extra delay should play off faster than real time");
+            Assert.That(link.delay, Is.EqualTo(settled).Within(1d), "three seconds after the burst left the window");
         }
 
         [Test]
-        public void ARareBurstStopsDelayingTheViewWithinASecond()
+        public void AHiccupTheCoverageLeavesOutStopsDelayingTheViewWithinASecond()
         {
-            // A 6-tick burst every 200 ticks: fewer late frames than the coverage leaves out.
-            var link = new Link(Bursts(400, 200, 6));
+            // A 2-tick hiccup every 300 ticks: fewer late frames than the coverage leaves out of the window.
+            var link = new Link(Bursts(400, 300, 2));
             link.RunUntil(399);
             double settled = link.delay;
 
-            for (ulong burst = 400; burst < 1800; burst += 200)
+            for (ulong burst = 400; burst < 2200; burst += 300)
             {
-                link.RunUntil(burst + 6 + NormalLateness + TickRate);
-                Assert.That(link.delay, Is.LessThanOrEqualTo(settled + 1d), $"a second after the burst at {burst}");
+                link.RunUntil(burst + 2 + NormalLateness + TickRate);
+                Assert.That(link.delay, Is.LessThanOrEqualTo(settled + 1d), $"a second after the hiccup at {burst}");
             }
         }
 
@@ -354,13 +357,15 @@ namespace PurrNet.Prediction.Tests.Editor
         public void AfterAServerStallDropsTicksTheViewSettlesOnTheShiftedTimeline()
         {
             // The server stops for 30 ticks at 400, sends 400..405 at once, and runs on 25 ticks behind its old
-            // schedule: every later frame lands 28 ticks after its tick.
+            // schedule: every later frame lands 28 ticks after its tick. The cushion covers the stall's frames
+            // while they are in the lateness window.
             var link = new Link(tick => tick < 400
                 ? tick + NormalLateness
                 : Math.Max(tick + 25 + NormalLateness, 430 + NormalLateness));
-            link.RunUntil(433 + 2 * TickRate);
+            double settleFrom = 433 + (RelayViewClock.WindowSeconds + 2) * TickRate;
+            link.RunUntil(settleFrom);
 
-            while (link.now < 433 + 3 * TickRate)
+            while (link.now < settleFrom + TickRate)
             {
                 link.Step();
                 Assert.That(link.waiting, Is.False, $"waited for a frame at {link.now}");

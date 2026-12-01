@@ -45,16 +45,18 @@ namespace PurrNet.Prediction
             BuiltInSystems.Players |
             BuiltInSystems.Random;
         [SerializeField] private PredictedPrefabs _predictedPrefabs;
-        [Tooltip("When a client's input for the current tick has not arrived, reuse its last known input instead of simulating with default input.")]
+        [Tooltip("When a client's input for a tick is missing, reuse its last known input, passed through ModifyExtrapolatedInput, instead of simulating with default input. This covers inputs that have not reached the server and the ticks a client skips when it moves its lead ahead.")]
         [SerializeField] private bool _extrapolateMissingInputs = true;
+
+        internal bool extrapolateMissingInputs => _extrapolateMissingInputs;
         [Tooltip("Ordinary server updates per second. 0 follows the simulation tick rate; higher values are capped at it. Simulation, client input uploads and full frames are unaffected.")]
         [SerializeField, Min(0)] private int _serverUpdateRate;
 
         [Header("Lag Compensation")]
         [Tooltip("Longest rewind a client may request when hit tests are resolved against collider rollback history, in seconds. Requests beyond this are clamped on the server. The view interpolation buffer never holds more than 0.1 s, so 0.15 s covers legitimate clients with headroom.")]
         [SerializeField, Min(0f)] private float _maxLagCompensationSeconds = 0.15f;
-        [Tooltip("Longest extra rewind the server applies to colliders a client shows relayed (ServerRelay, including other players' objects under PredictedIfOwned), in seconds. A client shows those about one network delay behind the rest of its view; requests beyond this are clamped.")]
-        [SerializeField, Min(0f)] private float _maxRelayLagCompensationSeconds = 0.5f;
+        [Tooltip("Longest extra rewind the server applies to colliders a client shows relayed (ServerRelay, including other players' objects under PredictedIfOwned), in seconds. A client shows those about one round trip plus jitter behind the rest of its view; requests beyond this are clamped. Relayed objects are never shown further back than this, so too small a value makes them stop and start on slow or jittery links.")]
+        [SerializeField, Min(0f)] private float _maxRelayLagCompensationSeconds = 1f;
         [Tooltip("Forward every player's view offset in verified frames so clients replay other players' lag-compensated hits with the exact rewind. Costs about 10 bits per player per transcript tick downstream. Off, clients predict other players' hits with an estimated rewind; the server's result is unaffected either way.")]
         [SerializeField] private bool _forwardViewOffsets = true;
 

@@ -45,8 +45,9 @@ namespace PurrNet.Prediction
         protected virtual void UpdateInput(ref INPUT input) { }
 
         private INPUT? _lastInput;
-        private ulong? _lastInputTick;
-
+        // First tick this identity prepared its own input since it last changed owner; inputs before it
+        // belong to a previous owner, which the server does not extrapolate from.
+        private ulong? _firstOwnInputTick;
         private INPUT _nextInput;
 
         internal override void Setup(NetworkManager manager, PredictionManager world, PredictedComponentID id, PlayerID? owner)
@@ -110,7 +111,7 @@ namespace PurrNet.Prediction
             _nextInput = default;
             _lastInput?.Dispose();
             _lastInput = null;
-            _lastInputTick = null;
+            _firstOwnInputTick = null;
             if (_queuedInput.HasValue)
             {
                 var queuedInput = _queuedInput.Value;
@@ -123,7 +124,7 @@ namespace PurrNet.Prediction
         {
             _lastInput?.Dispose();
             _lastInput = null;
-            _lastInputTick = null;
+            _firstOwnInputTick = null;
             if (_queuedInput.HasValue)
             {
                 var queuedInput = _queuedInput.Value;
@@ -156,13 +157,13 @@ namespace PurrNet.Prediction
         {
             if (IsOwner())
             {
-                return !_inputHistory.TryGet(tick, out var input) ? GetDefaultInput() : PurrCopy<INPUT>.Copy(input);
+                return _inputHistory.TryGet(tick, out var input) ? PurrCopy<INPUT>.Copy(input) : GetMissingOwnInput(tick);
             }
 
             switch (_extrapolateInput)
             {
                 case true when _inputHistory.TryGetClosest(tick, out var extrainput, out var distanceInTicks):
-                    uint maxInputs = GetMaxExtrapolationTicks(delta);
+                    uint maxInputs = (uint)Mathf.CeilToInt(_repeatInputFactor * 10 / (delta * 60));
                     if (distanceInTicks > maxInputs)
                     {
                         return GetDefaultInput();
@@ -175,6 +176,20 @@ namespace PurrNet.Prediction
                     return PurrCopy<INPUT>.Copy(input);
                 default: return GetDefaultInput();
             }
+        }
+
+        // A client that moves its lead ahead skips ticks, so it never prepared or sent input for them. The
+        // server extrapolates those from the last input it received, so the owner predicts them the same way.
+        private INPUT GetMissingOwnInput(ulong tick)
+        {
+            var manager = predictionManager;
+            if (!manager || !manager.extrapolateMissingInputs || !_firstOwnInputTick.HasValue ||
+                tick < _firstOwnInputTick.Value || !_inputHistory.ReadOrPrevious(tick, out var previous))
+                return GetDefaultInput();
+
+            var copy = PurrCopy<INPUT>.Copy(previous);
+            ModifyExtrapolatedInput(ref copy);
+            return copy;
         }
 
         protected virtual void LateSimulate(INPUT input, ref STATE state, float delta) {}
@@ -213,7 +228,7 @@ namespace PurrNet.Prediction
 
                 _lastInput?.Dispose();
                 _lastInput = _nextInput;
-                _lastInputTick = tick;
+                _firstOwnInputTick ??= tick;
                 _inputHistory.Write(tick, Packer.Copy(_nextInput));
                 _nextInput = GetDefaultInput();
                 ConsumeUploadedInputBits(tick, false);
@@ -223,26 +238,9 @@ namespace PurrNet.Prediction
                 // Without a sanitizer the queued input is the decoded upload, exactly as received.
                 ConsumeUploadedInputBits(tick, _queuedInput != null,
                     _queuedInput != null && _queuedInputUploaded && !sanitizesInput);
-
                 if (_queuedInput == null)
                 {
-                    INPUT fallback;
-
-                    if (extrapolate &&
-                        _lastInput is INPUT lastInput &&
-                        _lastInputTick is ulong lastInputTick &&
-                        tick >= lastInputTick &&
-                        tick - lastInputTick <= GetMaxExtrapolationTicks(predictionManager.tickDelta))
-                    {
-                        fallback = Packer.Copy(lastInput);
-                        ModifyExtrapolatedInput(ref fallback);
-                    }
-                    else
-                    {
-                        fallback = GetDefaultInput();
-                    }
-
-                    _inputHistory.Write(tick, fallback);
+                    _inputHistory.Write(tick, GetMissingServerInput(extrapolate));
                     return;
                 }
 
@@ -261,15 +259,38 @@ namespace PurrNet.Prediction
 
                 _lastInput?.Dispose();
                 _lastInput = input;
-                _lastInputTick = tick;
                 _inputHistory.Write(tick, Packer.Copy(input));
                 _queuedInput = null;
             }
         }
 
-        private uint GetMaxExtrapolationTicks(float delta)
+        // A tick the owner sent no input for is extrapolated from the last received input, the same way
+        // clients extrapolate remote players, so one-shot inputs reset in ModifyExtrapolatedInput do not repeat.
+        // _lastInput keeps the received input, so the modification is applied once rather than compounding.
+        private INPUT GetMissingServerInput(bool extrapolate)
         {
-            return (uint)Mathf.CeilToInt(_repeatInputFactor * 10 / (delta * 60));
+            if (!extrapolate)
+            {
+                _lastInput?.Dispose();
+                _lastInput = null;
+            }
+
+            if (!_lastInput.HasValue)
+                return GetDefaultInput();
+
+            var input = Packer.Copy(_lastInput.Value);
+            try
+            {
+                ModifyExtrapolatedInput(ref input);
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogException(e);
+                input.Dispose();
+                input = GetDefaultInput();
+            }
+
+            return input;
         }
 
         protected virtual void Update()
