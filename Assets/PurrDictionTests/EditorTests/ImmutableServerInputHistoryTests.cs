@@ -24,6 +24,7 @@ namespace PurrNet.Prediction.Tests.Editor
             Hasher.PrepareType(typeof(ImmutableHistoryInput));
             Hasher.PrepareType(typeof(EmptyState));
             Hasher.PrepareType(typeof(ImmutableHistoryInputProbe));
+            Hasher.PrepareType(typeof(ExtrapolatingInputProbe));
             Packer<ImmutableHistoryInput>.RegisterWriter((packer, input) =>
             {
                 if (input.value == int.MinValue)
@@ -123,6 +124,83 @@ namespace PurrNet.Prediction.Tests.Editor
             identity.PrepareInput(true, false, 12, true);
             fixture.Capture(12);
             fixture.AssertInput(12, 830, 0);
+        }
+
+        // Discord report (Isako, 2026-11-30): a missing upload repeated the last input on the server without
+        // ModifyExtrapolatedInput, so a one-shot jump fired again there while clients predicted it released.
+        [Test]
+        public void MissingInputIsExtrapolatedOnceFromTheLastReceivedInput()
+        {
+            using var fixture = new Fixture();
+            var identity = fixture.Add<ExtrapolatingInputProbe>(832);
+            fixture.Upload(identity, 77, new PlayerID(5, false));
+            identity.PrepareInput(true, false, 10, true);
+            fixture.Capture(10);
+            fixture.AssertInput(10, 832, 77);
+
+            for (ulong tick = 11; tick <= 13; tick++)
+            {
+                identity.PrepareInput(true, false, tick, true);
+                fixture.Capture(tick);
+                fixture.AssertInput(tick, 832, 77 + ExtrapolatingInputProbe.Offset);
+            }
+
+            fixture.Upload(identity, 78, new PlayerID(5, false));
+            identity.PrepareInput(true, false, 14, true);
+            fixture.Capture(14);
+            fixture.AssertInput(14, 832, 78);
+        }
+
+        [Test]
+        public void MissingInputWithoutExtrapolationIsDefaultAndForgetsTheLastInput()
+        {
+            using var fixture = new Fixture();
+            var identity = fixture.Add<ExtrapolatingInputProbe>(833);
+            fixture.Upload(identity, 77, new PlayerID(5, false));
+            identity.PrepareInput(true, false, 10, false);
+            identity.PrepareInput(true, false, 11, false);
+            fixture.Capture(11);
+            fixture.AssertInput(11, 833, 0);
+
+            identity.PrepareInput(true, false, 12, true);
+            fixture.Capture(12);
+            fixture.AssertInput(12, 833, 0);
+        }
+
+        // Discord (charlesisgood, 2026-12-01): ticks a client skips when it moves its lead ahead had no input, so the
+        // owner predicted them with default input while the server extrapolated, breaking absolute inputs like aim.
+        [Test]
+        public void OwnerExtrapolatesTicksItSkippedFromItsOwnLastInput()
+        {
+            using var fixture = new Fixture();
+            var identity = fixture.Add<ExtrapolatingInputProbe>(834);
+            Assert.That(identity.IsOwner(), Is.True, "without a local player the fixture owns unowned identities");
+            identity.nextValue = 77;
+            identity.PrepareInput(false, true, 10, true);
+
+            Assert.That(fixture.OwnInputAt(identity, 10), Is.EqualTo(77));
+            Assert.That(fixture.OwnInputAt(identity, 12), Is.EqualTo(77 + ExtrapolatingInputProbe.Offset),
+                "a skipped tick repeats the last own input through ModifyExtrapolatedInput, as the server does");
+            Assert.That(fixture.OwnInputAt(identity, 9), Is.EqualTo(0), "nothing to extrapolate before the first input");
+
+            fixture.SetExtrapolateMissingInputs(false);
+            Assert.That(fixture.OwnInputAt(identity, 12), Is.EqualTo(0), "the manager setting turns it off on both sides");
+        }
+
+        [Test]
+        public void OwnerDoesNotExtrapolateFromAPreviousOwnersVerifiedInput()
+        {
+            using var fixture = new Fixture();
+            var identity = fixture.Add<ExtrapolatingInputProbe>(835);
+            fixture.Seed(identity, 10, 55);
+            Assert.That(fixture.OwnInputAt(identity, 12), Is.EqualTo(0),
+                "the server drops the previous owner's input on an owner change, so the new owner must not repeat it");
+
+            identity.nextValue = 77;
+            identity.PrepareInput(false, true, 13, true);
+            identity.owner = new PlayerID(9, false);
+            identity.owner = null;
+            Assert.That(fixture.OwnInputAt(identity, 15), Is.EqualTo(0), "an owner change starts a new run of own inputs");
         }
 
         [Test]
@@ -463,9 +541,11 @@ namespace PurrNet.Prediction.Tests.Editor
                 manager.SetIsSpawned(true, false);
             }
 
-            internal ImmutableHistoryInputProbe Add(uint objectId)
+            internal ImmutableHistoryInputProbe Add(uint objectId) => Add<ImmutableHistoryInputProbe>(objectId);
+
+            internal T Add<T>(uint objectId) where T : ImmutableHistoryInputProbe
             {
-                var input = Create($"Immutable input {objectId}").AddComponent<ImmutableHistoryInputProbe>();
+                var input = Create($"Immutable input {objectId}").AddComponent<T>();
                 _inputs.Add(input);
                 Register(input, objectId);
                 return input;
@@ -495,6 +575,15 @@ namespace PurrNet.Prediction.Tests.Editor
             }
 
             internal void Capture(ulong tick) => Invoke(manager, "CaptureInputHistory", tick);
+
+            internal int OwnInputAt(ImmutableHistoryInputProbe input, ulong tick)
+            {
+                input.OnPrepareSimulationInputs(tick, 1f / 20f);
+                return input.currentInput.value;
+            }
+
+            internal void SetExtrapolateMissingInputs(bool value)
+                => Set(typeof(PredictionManager), manager, "_extrapolateMissingInputs", value);
             internal void CaptureSeeded(ulong tick, List<ImmutableHistoryInputProbe> inputs)
             {
                 for (int i = 0; i < inputs.Count; i++)
@@ -589,8 +678,16 @@ namespace PurrNet.Prediction.Tests.Editor
         public void Dispose() { }
     }
 
-    public sealed class ImmutableHistoryInputProbe : PredictedIdentity<ImmutableHistoryInput, EmptyState>
+    public class ImmutableHistoryInputProbe : PredictedIdentity<ImmutableHistoryInput, EmptyState>
     {
         protected override void Simulate(ImmutableHistoryInput input, ref EmptyState state, float delta) { }
+    }
+
+    public sealed class ExtrapolatingInputProbe : ImmutableHistoryInputProbe
+    {
+        public const int Offset = 1000;
+        public int nextValue;
+        protected override void ModifyExtrapolatedInput(ref ImmutableHistoryInput input) => input.value += Offset;
+        protected override void GetFinalInput(ref ImmutableHistoryInput input) => input.value = nextValue;
     }
 }

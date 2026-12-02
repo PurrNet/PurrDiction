@@ -45,18 +45,26 @@ namespace PurrNet.Prediction
             BuiltInSystems.Players |
             BuiltInSystems.Random;
         [SerializeField] private PredictedPrefabs _predictedPrefabs;
-        [Tooltip("When a client's input for the current tick has not arrived, reuse its last known input instead of simulating with default input.")]
+        [Tooltip("When a client's input for a tick is missing, reuse its last known input, passed through ModifyExtrapolatedInput, instead of simulating with default input. This covers inputs that have not reached the server and the ticks a client skips when it moves its lead ahead.")]
         [SerializeField] private bool _extrapolateMissingInputs = true;
+
+        internal bool extrapolateMissingInputs => _extrapolateMissingInputs;
         [Tooltip("Ordinary server updates per second. 0 follows the simulation tick rate; higher values are capped at it. Simulation, client input uploads and full frames are unaffected.")]
         [SerializeField, Min(0)] private int _serverUpdateRate;
 
         [Header("Lag Compensation")]
         [Tooltip("Longest rewind a client may request when hit tests are resolved against collider rollback history, in seconds. Requests beyond this are clamped on the server. The view interpolation buffer never holds more than 0.1 s, so 0.15 s covers legitimate clients with headroom.")]
         [SerializeField, Min(0f)] private float _maxLagCompensationSeconds = 0.15f;
-        [Tooltip("Longest extra rewind the server applies to colliders a client shows relayed (ServerRelay, including other players' objects under PredictedIfOwned), in seconds. A client shows those about one network delay behind the rest of its view; requests beyond this are clamped.")]
-        [SerializeField, Min(0f)] private float _maxRelayLagCompensationSeconds = 0.5f;
+        [Tooltip("Longest extra rewind the server applies to colliders a client shows relayed (ServerRelay, including other players' objects under PredictedIfOwned), in seconds. A client shows those about one round trip plus jitter behind the rest of its view; requests beyond this are clamped. Relayed objects are never shown further back than this, so too small a value makes them stop and start on slow or jittery links.")]
+        [SerializeField, Min(0f)] private float _maxRelayLagCompensationSeconds = 1f;
         [Tooltip("Forward every player's view offset in verified frames so clients replay other players' lag-compensated hits with the exact rewind. Costs about 10 bits per player per transcript tick downstream. Off, clients predict other players' hits with an estimated rewind; the server's result is unaffected either way.")]
         [SerializeField] private bool _forwardViewOffsets = true;
+
+        [Header("Relay View")]
+        [Tooltip("Share of recent server frames a client's relayed view waits for, 0.5 to 1. Relayed objects are drawn behind the newest server state by the lateness this share of the last 8 s of frames arrived within. Higher means fewer stops when frames come late, and more delay.")]
+        [SerializeField] private float _relayViewCoverage = (float)RelayViewClock.DefaultCoverage;
+        [Tooltip("Largest share by which relayed objects run faster to play back frames that arrived late, 0 to 1 (0.25 = up to a quarter faster). Higher catches up sooner; lower looks gentler. The view can skip ticks outside the rewind or buffer limits.")]
+        [SerializeField] private float _relayViewMaxCatchUp = (float)RelayViewClock.DefaultMaxCatchUp;
 
         [Header("Determinism")]
         [Tooltip("How the server responds when a client's deterministic state diverges. Per-identity overrides on DeterministicIdentity take precedence. Ignore has zero overhead.")]
@@ -896,6 +904,7 @@ namespace PurrNet.Prediction
             foreach (var packer in _clientFrames)
                 packer.Dispose();
             _clientFrames.Clear();
+            _hostView = false;
 
             if (_tickManager != null)
             {
@@ -964,6 +973,7 @@ namespace PurrNet.Prediction
             foreach (var packer in _clientFrames)
                 packer.Dispose();
             _clientFrames.Clear();
+            _hostView = false;
             _verifiedServerTick = 0;
             ResetRelayViewTimeline();
             _verifiedHistoryBaselineFloor = 0;
@@ -1242,6 +1252,28 @@ namespace PurrNet.Prediction
 
         protected override void OnObserverRemoved(PlayerID player)
         {
+            RemoveViewer(player);
+        }
+
+        private bool _hostView;
+
+        private void RefreshHostView()
+        {
+            var local = localPlayer;
+            bool keeps = networkManager && networkManager.keepsHostView && local.HasValue && IsObserver(local.Value);
+
+            if (keeps == _hostView)
+                return;
+
+            _hostView = keeps;
+
+            if (keeps)
+                _pendingFullSync.Add(PlayerID.hostView);
+            else RemoveViewer(PlayerID.hostView);
+        }
+
+        private void RemoveViewer(PlayerID player)
+        {
             if (hierarchy)
                 hierarchy.networkMirror.RemovePlayer(player);
             if (_clientTicks.Remove(player, out var input))
@@ -1457,6 +1489,7 @@ namespace PurrNet.Prediction
             {
                 using (WriteFrameOnServerMarker.Auto())
                 {
+                    RefreshHostView();
                     if (_pendingFullSync.Count > 0)
                         FlushPendingFullSyncs();
                     CaptureInputHistory(localTick);
@@ -2046,7 +2079,7 @@ namespace PurrNet.Prediction
                 historyUnavailable |= !HasPhysicsEventHistory(baselineTick, localTick);
                 historyUnavailable |= !HasReplayHistory(baselineTick, localTick);
                 var timeline = PreparePlayerVisibility(player, localTick, baselineTick);
-                if (hierarchy)
+                if (hierarchy && player != PlayerID.hostView)
                     hierarchy.networkMirror.SyncObservers(player, timeline, ackQueue?.ackedServerTick ?? 0);
                 historyUnavailable |= !timeline.isPassThrough && hierarchy &&
                     !hierarchy.TryGetVerifiedState(baselineTick + 1, out _, out _);
@@ -2322,6 +2355,9 @@ namespace PurrNet.Prediction
                     new BitPackerWithLength(rest.ToByteData().length, rest),
                     new BitPackerWithLength(shared.ToByteData().length, shared));
             }
+
+            if (queue != null && player == PlayerID.hostView)
+                queue.ackedServerTick = frameTick;
 
             if (fullFrame)
             {
@@ -3052,6 +3088,22 @@ namespace PurrNet.Prediction
                 (int)(tickRate * ViewInterpolationMaxBufferSeconds));
         }
 
+        /// <summary>
+        /// Pending samples a view buffer holds while it is presented at <see cref="viewTick"/>.
+        /// Allocated up front.
+        /// </summary>
+        internal static int GetPredictedViewBufferSize(int tickRate)
+            => GetViewInterpolationMaxBufferSize(tickRate) + 2;
+
+        /// <summary>
+        /// The view buffer of an identity or module: room for the predicted view up front, grown up
+        /// to <see cref="GetViewBufferCapacity"/> only when samples queue that deep.
+        /// </summary>
+        internal static PredictedViewBuffer<T> CreateViewBuffer<T>(LerpFunction<T> lerp, ulong tick, T initial,
+            int tickRate) where T : struct, IDisposable
+            => new PredictedViewBuffer<T>(lerp, tick, initial, GetViewBufferCapacity(tickRate),
+                GetPredictedViewBufferSize(tickRate));
+
         internal bool refreshViewLatchOnly { get; private set; }
 
         /// <summary>
@@ -3181,6 +3233,7 @@ namespace PurrNet.Prediction
                             _savedEnteringStateTick = frame.serverTick + 1;
                             CaptureRelayedColliders(frame.serverTick + 1);
                             _verifiedServerTick = frame.serverTick;
+                            RecordRelayedFrameArrival(frame.serverTick);
                             CarryVerifiedInputs(frame.serverTick);
                         }
                         catch (Exception error)
@@ -3205,6 +3258,7 @@ namespace PurrNet.Prediction
                             continue;
                         }
                         _verifiedServerTick = frame.serverTick;
+                        RecordRelayedFrameArrival(frame.serverTick);
                         CarryVerifiedInputs(frame.serverTick);
                     }
 
