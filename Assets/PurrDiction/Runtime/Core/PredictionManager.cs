@@ -904,6 +904,7 @@ namespace PurrNet.Prediction
             foreach (var packer in _clientFrames)
                 packer.Dispose();
             _clientFrames.Clear();
+            _hostView = false;
 
             if (_tickManager != null)
             {
@@ -972,6 +973,7 @@ namespace PurrNet.Prediction
             foreach (var packer in _clientFrames)
                 packer.Dispose();
             _clientFrames.Clear();
+            _hostView = false;
             _verifiedServerTick = 0;
             ResetRelayViewTimeline();
             _verifiedHistoryBaselineFloor = 0;
@@ -1250,6 +1252,28 @@ namespace PurrNet.Prediction
 
         protected override void OnObserverRemoved(PlayerID player)
         {
+            RemoveViewer(player);
+        }
+
+        private bool _hostView;
+
+        private void RefreshHostView()
+        {
+            var local = localPlayer;
+            bool keeps = networkManager && networkManager.keepsHostView && local.HasValue && IsObserver(local.Value);
+
+            if (keeps == _hostView)
+                return;
+
+            _hostView = keeps;
+
+            if (keeps)
+                _pendingFullSync.Add(PlayerID.hostView);
+            else RemoveViewer(PlayerID.hostView);
+        }
+
+        private void RemoveViewer(PlayerID player)
+        {
             if (hierarchy)
                 hierarchy.networkMirror.RemovePlayer(player);
             if (_clientTicks.Remove(player, out var input))
@@ -1465,6 +1489,7 @@ namespace PurrNet.Prediction
             {
                 using (WriteFrameOnServerMarker.Auto())
                 {
+                    RefreshHostView();
                     if (_pendingFullSync.Count > 0)
                         FlushPendingFullSyncs();
                     CaptureInputHistory(localTick);
@@ -2054,7 +2079,7 @@ namespace PurrNet.Prediction
                 historyUnavailable |= !HasPhysicsEventHistory(baselineTick, localTick);
                 historyUnavailable |= !HasReplayHistory(baselineTick, localTick);
                 var timeline = PreparePlayerVisibility(player, localTick, baselineTick);
-                if (hierarchy)
+                if (hierarchy && player != PlayerID.hostView)
                     hierarchy.networkMirror.SyncObservers(player, timeline, ackQueue?.ackedServerTick ?? 0);
                 historyUnavailable |= !timeline.isPassThrough && hierarchy &&
                     !hierarchy.TryGetVerifiedState(baselineTick + 1, out _, out _);
@@ -2330,6 +2355,9 @@ namespace PurrNet.Prediction
                     new BitPackerWithLength(rest.ToByteData().length, rest),
                     new BitPackerWithLength(shared.ToByteData().length, shared));
             }
+
+            if (queue != null && player == PlayerID.hostView)
+                queue.ackedServerTick = frameTick;
 
             if (fullFrame)
             {
