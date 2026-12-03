@@ -265,6 +265,16 @@ namespace PurrNet.Prediction
 
         public override void ResetInterpolation()
         {
+            // Inside Simulate the body may have just been moved, and the state only reads it back
+            // at the end of the tick; the view must restart from where the body is now.
+            var manager = predictionManager;
+            if (manager && manager.isSimulating)
+            {
+                GetLatestUnityState();
+                if (_hasActiveViewFrame && _activeViewFrame)
+                    _activeViewFrame.GetLatestUnityState();
+            }
+
             if (_hasActiveViewFrame && _activeViewFrame)
             {
                 var state = currentState;
