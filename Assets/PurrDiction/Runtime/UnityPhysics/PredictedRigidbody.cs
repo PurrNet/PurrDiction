@@ -90,24 +90,36 @@ namespace PurrNet.Prediction
 
         public Vector3 linearVelocity
         {
+            get
+            {
+                if (_holdsLinearVelocity)
+                {
+                    if (BodyIsInactive())
+                        return _heldLinearVelocity;
+                    ApplyHeldVelocity();
+                }
+
+                return bodyLinearVelocity;
+            }
+            set
+            {
+                if (_rigidbody.isKinematic)
+                    return;
+
+                _holdsLinearVelocity = BodyIsInactive();
+                _heldLinearVelocity = value;
+                bodyLinearVelocity = value;
+            }
+        }
+
+        private Vector3 bodyLinearVelocity
+        {
 #if UNITY_6000
             get => _rigidbody.linearVelocity;
-            set
-            {
-                if (_rigidbody.isKinematic)
-                    return;
-
-                _rigidbody.linearVelocity = value;
-            }
+            set => _rigidbody.linearVelocity = value;
 #else
             get => _rigidbody.velocity;
-            set
-            {
-                if (_rigidbody.isKinematic)
-                    return;
-
-                _rigidbody.velocity = value;
-            }
+            set => _rigidbody.velocity = value;
 #endif
         }
 
@@ -119,14 +131,65 @@ namespace PurrNet.Prediction
 
         public Vector3 angularVelocity
         {
-            get => _rigidbody.angularVelocity;
+            get
+            {
+                if (_holdsAngularVelocity)
+                {
+                    if (BodyIsInactive())
+                        return _heldAngularVelocity;
+                    ApplyHeldVelocity();
+                }
+
+                return _rigidbody.angularVelocity;
+            }
             set
             {
                 if (_rigidbody.isKinematic)
                     return;
 
+                _holdsAngularVelocity = BodyIsInactive();
+                _heldAngularVelocity = value;
                 _rigidbody.angularVelocity = value;
             }
+        }
+
+        // Newer Unity versions drop a velocity written to a deactivated body, and give the body back the
+        // velocity it was deactivated with once it is enabled again. A pooled spawn is set up while it is
+        // still inactive, so a velocity written then is held here and applied when the body is enabled.
+        private bool _bodyEnabled;
+        private bool _holdsLinearVelocity;
+        private bool _holdsAngularVelocity;
+        private Vector3 _heldLinearVelocity;
+        private Vector3 _heldAngularVelocity;
+
+        private bool BodyIsInactive() => !_bodyEnabled && !_rigidbody.gameObject.activeInHierarchy;
+
+        private void ApplyHeldVelocity()
+        {
+            bool linear = _holdsLinearVelocity;
+            bool angular = _holdsAngularVelocity;
+            _holdsLinearVelocity = false;
+            _holdsAngularVelocity = false;
+
+            if (!_rigidbody || _rigidbody.isKinematic)
+                return;
+
+            if (linear)
+                bodyLinearVelocity = _heldLinearVelocity;
+            if (angular)
+                _rigidbody.angularVelocity = _heldAngularVelocity;
+        }
+
+        protected virtual void OnEnable()
+        {
+            _bodyEnabled = true;
+            if (_holdsLinearVelocity || _holdsAngularVelocity)
+                ApplyHeldVelocity();
+        }
+
+        protected virtual void OnDisable()
+        {
+            _bodyEnabled = false;
         }
 
         public bool isKinematic
@@ -287,12 +350,8 @@ namespace PurrNet.Prediction
             if (state.isKinematic)
                 return;
 
-#if UNITY_6000
-            _rigidbody.linearVelocity = state.linearVelocity;
-#else
-            _rigidbody.velocity = state.linearVelocity;
-#endif
-            _rigidbody.angularVelocity = state.angularVelocity;
+            linearVelocity = state.linearVelocity;
+            angularVelocity = state.angularVelocity;
         }
 
         protected override void OnPredictionPolicyChanged(PredictionPolicy oldPolicy, PredictionPolicy newPolicy)
