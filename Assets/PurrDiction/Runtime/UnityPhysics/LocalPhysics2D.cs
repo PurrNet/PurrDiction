@@ -1,4 +1,4 @@
-﻿using UnityEngine;
+using UnityEngine;
 
 namespace PurrNet.Prediction
 {
@@ -102,7 +102,7 @@ namespace PurrNet.Prediction
                 rb.bodyType = RigidbodyType2D.Kinematic;
 
                 // Switching to Kinematic preserves 2D velocities, unlike 3D rigidbodies.
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
                 rb.linearVelocity = default;
 #else
                 rb.velocity = default;
@@ -122,7 +122,7 @@ namespace PurrNet.Prediction
                 if (rb.bodyType == RigidbodyType2D.Static)
                     continue;
 
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
                 rb.linearVelocity = state.linearVelocity;
 #else
                 rb.velocity = state.linearVelocity;

@@ -22,7 +22,7 @@ namespace PurrNet.Prediction
 #if UNITY_PHYSICS_2D
         public UnityRigidbody2DState( Rigidbody2D rigidbody )
         {
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             linearVelocity = rigidbody.linearVelocity;
             linearDamping = rigidbody.linearDamping;
 #else

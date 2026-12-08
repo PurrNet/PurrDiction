@@ -122,7 +122,7 @@ namespace PurrNet.Prediction
                 if (state.isKinematic)
                     continue;
 
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
                 rb.linearVelocity = state.linearVelocity;
 #else
                 rb.velocity = state.linearVelocity;

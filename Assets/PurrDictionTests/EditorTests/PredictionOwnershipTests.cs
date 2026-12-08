@@ -1042,7 +1042,7 @@ namespace PurrNet.Prediction.Tests.Editor
                 Assert.That(predicted.angularVelocity, Is.EqualTo(0f));
 
                 // Direct Rigidbody2D writes bypass the wrapper; the body is stopped before each physics pass.
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
                 rigidbody.linearVelocity = new Vector2(25f, 0f);
 #else
                 rigidbody.velocity = new Vector2(25f, 0f);

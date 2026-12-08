@@ -24,7 +24,7 @@ namespace PurrNet.Prediction
 #if UNITY_PHYSICS_3D
         public UnityRigidbodyState(Rigidbody rigidbody)
         {
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             linearVelocity = rigidbody.linearVelocity;
 #else
             linearVelocity = rigidbody.velocity;

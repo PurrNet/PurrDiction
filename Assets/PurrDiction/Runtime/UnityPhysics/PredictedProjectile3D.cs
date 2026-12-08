@@ -17,7 +17,7 @@ namespace PurrNet.Prediction
         [SerializeField, PurrLock] private float _gravity = 0;
 
         [Tooltip("Used for bounce behaviour. Bounciness is read at startup; not supported to change at runtime.")]
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
         [SerializeField, PurrLock] private PhysicsMaterial _physicsMaterial;
 #else
         [SerializeField, PurrLock] private PhysicMaterial _physicsMaterial;
@@ -227,7 +227,7 @@ namespace PurrNet.Prediction
                         Vector3 relativeVelocity = state.velocity;
                         if (hit.rigidbody != null && !hit.rigidbody.isKinematic)
                         {
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
                             relativeVelocity -= hit.rigidbody.linearVelocity;
 #else
                             relativeVelocity -= hit.rigidbody.velocity;

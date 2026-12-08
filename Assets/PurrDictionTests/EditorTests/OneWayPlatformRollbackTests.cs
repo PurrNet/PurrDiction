@@ -1,4 +1,4 @@
-#if UNITY_PHYSICS_2D && UNITY_6000
+#if UNITY_PHYSICS_2D && UNITY_6000_0_OR_NEWER
 using System.Text;
 using NUnit.Framework;
 using UnityEngine;

@@ -246,7 +246,7 @@ namespace PurrNet.Prediction
 
         private void StopRelayBody()
         {
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             _rigidbody.linearVelocity = default;
 #else
             _rigidbody.velocity = default;
@@ -284,7 +284,7 @@ namespace PurrNet.Prediction
             ref var state = ref currentState;
             var bodyType = (RigidbodyType2D)state.bodyType;
             _rigidbody.bodyType = bodyType;
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             _rigidbody.linearDamping = state.linearDamping;
 #endif
 
@@ -391,7 +391,7 @@ namespace PurrNet.Prediction
                 _frozenBodyType = verifiedBodyType;
             else if (_rigidbody.bodyType != verifiedBodyType)
                 _rigidbody.bodyType = verifiedBodyType;
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             _rigidbody.linearDamping = verified.linearDamping;
 #endif
 
@@ -477,7 +477,7 @@ namespace PurrNet.Prediction
 
         public void MovePositionAndRotation(Vector2 position, Quaternion rotation)
         {
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             _rigidbody.MovePositionAndRotation(position, rotation);
 #else
             _rigidbody.MovePosition(position);
@@ -487,7 +487,7 @@ namespace PurrNet.Prediction
 
         public void MovePositionAndRotation(Vector2 position, float angle)
         {
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             _rigidbody.MovePositionAndRotation(position, angle);
 #else
             _rigidbody.MovePosition(position);
@@ -509,7 +509,7 @@ namespace PurrNet.Prediction
                 angularVelocity = angularVelocity,
                 bodyType = (int) _rigidbody.bodyType,
                 isSleeping = _rigidbody.IsSleeping(),
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
                 linearDamping = _rigidbody.linearDamping,
 #endif
             };
@@ -524,7 +524,7 @@ namespace PurrNet.Prediction
             state.angularVelocity = angularVelocity;
             state.bodyType = (int) _rigidbody.bodyType;
             state.isSleeping = _rigidbody.IsSleeping();
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             state.linearDamping = _rigidbody.linearDamping;
 #endif
         }
@@ -557,7 +557,7 @@ namespace PurrNet.Prediction
                 else
                     _rigidbody.WakeUp();
             }
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             _rigidbody.linearDamping = state.linearDamping;
 #endif
         }
@@ -658,7 +658,7 @@ namespace PurrNet.Prediction
         {
             get
             {
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
                 return _rigidbody.linearVelocity;
 #else
                 return _rigidbody.velocity;
@@ -672,7 +672,7 @@ namespace PurrNet.Prediction
                 if (_rigidbody.bodyType == RigidbodyType2D.Static || isRelayKinematic)
                     return;
 
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
                 _rigidbody.linearVelocity = value;
 #else
                 _rigidbody.velocity = value;

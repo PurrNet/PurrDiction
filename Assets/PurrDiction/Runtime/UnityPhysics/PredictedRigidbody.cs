@@ -114,7 +114,7 @@ namespace PurrNet.Prediction
 
         private Vector3 bodyLinearVelocity
         {
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             get => _rigidbody.linearVelocity;
             set => _rigidbody.linearVelocity = value;
 #else

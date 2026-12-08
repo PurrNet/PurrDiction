@@ -52,7 +52,7 @@ namespace PurrNet.Prediction.Prebuilt
 
             var projectileRb = hierarchy.GetComponent<Rigidbody>(projectileId);
             if(projectileRb)
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
                 projectileRb.linearVelocity = transform.forward * projectileInitialVelocity;
 #else
                 projectileRb.velocity = transform.forward * projectileInitialVelocity;

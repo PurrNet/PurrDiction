@@ -31,7 +31,7 @@ namespace PurrNet.Prediction.Prebuilt
             if(!TryGetComponent(out _rigidbody))
                 _rigidbody = gameObject.AddComponent<Rigidbody>();
 
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             _rigidbody.linearDamping = 3;
 #endif
 
@@ -57,7 +57,7 @@ namespace PurrNet.Prediction.Prebuilt
 
             _rigidbody.AddForce(floatMovement * acceleration);
 
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             var currentVelocity = _rigidbody.linearVelocity;
 #else
             var currentVelocity = _rigidbody.velocity;
@@ -67,7 +67,7 @@ namespace PurrNet.Prediction.Prebuilt
             {
                 flatMovement = flatMovement.normalized * maxSpeed;
                 flatMovement.y = currentVelocity.y;
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
                 _rigidbody.linearVelocity = flatMovement;
 #else
                 _rigidbody.velocity = flatMovement;

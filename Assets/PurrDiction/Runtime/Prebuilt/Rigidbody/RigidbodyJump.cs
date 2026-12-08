@@ -47,7 +47,7 @@ namespace PurrNet.Prediction.Prebuilt
             {
                 state.timeInAir += delta;
 #if UNITY_PHYSICS_3D
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
                 if(_rigidbody.linearVelocity.magnitude < maxFallSpeed)
 #else
                 if(_rigidbody.velocity.magnitude < maxFallSpeed)

@@ -44,7 +44,7 @@ namespace PurrDiction.Examples
             if (!projectileRb)
                 return;
 
-#if UNITY_6000
+#if UNITY_6000_0_OR_NEWER
             projectileRb.linearVelocity = transform.forward * 10;
 #else
             projectileRb.velocity = transform.forward * 10;
