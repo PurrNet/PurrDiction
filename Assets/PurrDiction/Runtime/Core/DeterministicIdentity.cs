@@ -440,9 +440,43 @@ namespace PurrNet.Prediction
             }
         }
 
+        private int _viewHooks;
+        private const int ViewHooksResolved = 1;
+        private const int ViewHookUpdate = 2;
+        private const int ViewHookLate = 4;
+        private const int ViewHookStart = 8;
+        private static readonly System.Collections.Generic.Dictionary<Type, int> s_viewHooks = new ();
+
+        private int viewHooks => _viewHooks != 0 ? _viewHooks : _viewHooks = ResolveViewHooks(GetType());
+
+        private static int ResolveViewHooks(Type type)
+        {
+            if (s_viewHooks.TryGetValue(type, out int hooks))
+                return hooks;
+
+            var args = new[] { typeof(STATE), typeof(STATE?) };
+            hooks = ViewHooksResolved;
+            if (OverridesViewHook(type, nameof(UpdateView), args))
+                hooks |= ViewHookUpdate;
+            if (OverridesViewHook(type, nameof(LateUpdateView), args))
+                hooks |= ViewHookLate;
+            if (OverridesViewHook(type, nameof(ViewStart), args))
+                hooks |= ViewHookStart;
+            s_viewHooks[type] = hooks;
+            return hooks;
+        }
+
+        private static bool OverridesViewHook(Type type, string name, Type[] args)
+        {
+            var method = type.GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
+                null, args, null);
+            return method == null || method.DeclaringType != typeof(DeterministicIdentity<STATE>);
+        }
+
         internal override void LateUpdateView(float deltaTime)
         {
-            LateUpdateView(viewState, verifiedState);
+            if ((viewHooks & ViewHookLate) != 0)
+                LateUpdateView(viewState, verifiedState);
         }
 
         private bool _firstViewUpdate = true;
@@ -463,13 +497,16 @@ namespace PurrNet.Prediction
             var manager = predictionManager;
             viewState = _interpolatedState.Sample(_viewOnRelayTimeline ? manager.relayViewTick : manager.viewTick).state;
 
+            int hooks = viewHooks;
             if (_firstViewUpdate)
             {
-                ViewStart(viewState, verifiedState);
+                if ((hooks & ViewHookStart) != 0)
+                    ViewStart(viewState, verifiedState);
                 _firstViewUpdate = false;
             }
 
-            UpdateView(viewState, verifiedState);
+            if ((hooks & ViewHookUpdate) != 0)
+                UpdateView(viewState, verifiedState);
         }
 
         protected virtual void ViewStart(STATE viewState, STATE? verified) {}

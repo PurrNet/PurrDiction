@@ -13,7 +13,13 @@ namespace PurrNet.Prediction
         internal const byte PostSimulatePhase = 2;
         internal const byte AllSimulationPhases = LateSimulatePhase | PostSimulatePhase;
 
+        internal const byte GetUnityStatePhase = 1;
+        internal const byte PrepareInputPhase = 2;
+        internal const byte LateUpdateViewPhase = 4;
+        internal const byte AllExtraPhases = GetUnityStatePhase | PrepareInputPhase | LateUpdateViewPhase;
+
         private static readonly Dictionary<Type, byte> s_typePhases = new ();
+        private static readonly Dictionary<Type, byte> s_typeExtraPhases = new ();
 
         // The simulation hooks that do something for this identity: those its type implements,
         // plus LateSimulate for its modules. Phases outside this mask run nothing.
@@ -28,6 +34,20 @@ namespace PurrNet.Prediction
                     s_typePhases[type] = phases;
                 }
                 return _modules.Count > 0 ? (byte)(phases | LateSimulatePhase) : phases;
+            }
+        }
+
+        internal byte extraPhases
+        {
+            get
+            {
+                var type = GetType();
+                if (!s_typeExtraPhases.TryGetValue(type, out byte phases))
+                {
+                    phases = ResolveExtraPhases(type);
+                    s_typeExtraPhases[type] = phases;
+                }
+                return _modules.Count > 0 ? (byte)(phases | LateUpdateViewPhase) : phases;
             }
         }
 
@@ -53,6 +73,68 @@ namespace PurrNet.Prediction
             if (!HasEmptyLateSimulate(type))
                 phases |= LateSimulatePhase;
             return phases;
+        }
+
+        private static byte ResolveExtraPhases(Type type)
+        {
+            byte phases = 0;
+            if (!HasEmptyGetUnityState(type))
+                phases |= GetUnityStatePhase;
+            if (!HasEmptyPrepareSimulationInputs(type))
+                phases |= PrepareInputPhase;
+            if (!HasEmptyLateUpdateView(type))
+                phases |= LateUpdateViewPhase;
+            return phases;
+        }
+
+        private static bool HasEmptyGetUnityState(Type type)
+        {
+            var latest = type.GetMethod(nameof(GetLatestUnityState), AnyInstance, null, Type.EmptyTypes, null);
+            if (latest == null)
+                return false;
+            var owner = latest.DeclaringType;
+            if (owner == null)
+                return false;
+            if (owner == typeof(StatelessPredictedIdentity))
+                return true;
+            if (!owner.IsGenericType)
+                return false;
+            var definition = owner.GetGenericTypeDefinition();
+            var arguments = owner.GetGenericArguments();
+            if (definition == typeof(PredictedIdentity<>) || definition == typeof(DeterministicIdentity<>))
+            {
+                return DeclaredBy(type, "GetUnityState", owner, arguments[0].MakeByRefType()) &&
+                       DeclaredBy(type, "OnOwnerAssigned", owner, typeof(PlayerID?));
+            }
+            return false;
+        }
+
+        private static bool HasEmptyPrepareSimulationInputs(Type type)
+        {
+            var method = type.GetMethod(nameof(OnPrepareSimulationInputs), AnyInstance, null,
+                new[] { typeof(ulong), typeof(float) }, null);
+            return method != null && method.DeclaringType == typeof(PredictedIdentity);
+        }
+
+        private static bool HasEmptyLateUpdateView(Type type)
+        {
+            var method = type.GetMethod(nameof(LateUpdateView), AnyInstance, null, new[] { typeof(float) }, null);
+            if (method == null)
+                return false;
+            var owner = method.DeclaringType;
+            if (owner == null)
+                return false;
+            if (owner == typeof(PredictedIdentity) || owner == typeof(StaticPredictedIdentity))
+                return true;
+            if (owner == typeof(StatelessPredictedIdentity))
+                return DeclaredBy(type, "LateUpdateView", owner, typeof(float));
+            if (!owner.IsGenericType)
+                return false;
+            var definition = owner.GetGenericTypeDefinition();
+            var arguments = owner.GetGenericArguments();
+            if (definition == typeof(PredictedIdentity<>) || definition == typeof(DeterministicIdentity<>))
+                return DeclaredBy(type, "LateUpdateView", owner, arguments[0], typeof(Nullable<>).MakeGenericType(arguments[0]));
+            return false;
         }
 
         private const BindingFlags AnyInstance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;

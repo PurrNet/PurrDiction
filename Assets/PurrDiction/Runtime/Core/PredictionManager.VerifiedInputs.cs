@@ -442,39 +442,52 @@ namespace PurrNet.Prediction
             if (++_verifiedInputStamp == 0)
                 _verifiedInputStamp = 1;
             uint stamp = _verifiedInputStamp;
-            using var payload = BitPackerPool.Get();
-            for (int i = batch.firstEntry; i < batch.firstEntry + batch.count; i++)
+            if (batch.count > 0)
             {
-                var entry = _verifiedInputEntries[i];
-                if (!_instanceMap.TryGetValue(entry.id, out var system) || !system || !system.hasInput)
-                    throw new MissingPredictionBaselineException(
-                        $"Cannot resolve authoritative input identity {entry.id} at tick {tick}.");
-                payload.ResetPositionAndMode(false);
-                payload.WriteBitDataWithoutConsumingIt(
-                    new BitData(_verifiedInputPayload, entry.bitOrigin, entry.bitLength));
-                payload.ResetPositionAndMode(true);
+                int savedPos = _verifiedInputPayload.positionInBits;
+                bool savedMode = _verifiedInputPayload.isReading;
+                _verifiedInputPayload.ResetMode(true);
                 try
                 {
-                    system.ReadFirstInput(tick, payload);
+                    for (int i = batch.firstEntry; i < batch.firstEntry + batch.count; i++)
+                    {
+                        var entry = _verifiedInputEntries[i];
+                        if (!_instanceMap.TryGetValue(entry.id, out var system) || !system || !system.hasInput)
+                            throw new MissingPredictionBaselineException(
+                                $"Cannot resolve authoritative input identity {entry.id} at tick {tick}.");
+                        _verifiedInputPayload.SetBitPosition(entry.bitOrigin);
+                        try
+                        {
+                            system.ReadFirstInput(tick, _verifiedInputPayload);
+                        }
+                        catch (Exception error)
+                        {
+                            throw new MissingPredictionBaselineException(
+                                $"Cannot read authoritative input for {entry.id} at tick {tick}: {error.Message}");
+                        }
+                        if (_verifiedInputPayload.positionInBits != entry.bitOrigin + entry.bitLength || !system.HasInputAt(tick))
+                            throw new MissingPredictionBaselineException(
+                                $"Incomplete authoritative input for {entry.id} at tick {tick}.");
+                        system.verifiedInputStamp = stamp;
+                    }
                 }
-                catch (Exception error)
+                finally
                 {
-                    throw new MissingPredictionBaselineException(
-                        $"Cannot read authoritative input for {entry.id} at tick {tick}: {error.Message}");
+                    _verifiedInputPayload.ResetMode(savedMode);
+                    _verifiedInputPayload.SetBitPosition(savedPos);
                 }
-                if (payload.positionInBits != entry.bitLength || !system.HasInputAt(tick))
-                    throw new MissingPredictionBaselineException(
-                        $"Incomplete authoritative input for {entry.id} at tick {tick}.");
-                system.verifiedInputStamp = stamp;
             }
 
-            for (int i = 0; i < _systemsCount; i++)
+            if (_inputHistorySystems > 0)
             {
-                var system = _systems[i];
-                if (system.hasInput && system.verifiedInputStamp != stamp && !system.SkipsCurrentSimulationPhase() &&
-                    !VerifiedInputAppliedTo(system.id, stamp))
-                    throw new MissingPredictionBaselineException(
-                        $"Missing authoritative input for {system.id} at tick {tick}.");
+                for (int i = 0; i < _systemsCount; i++)
+                {
+                    var system = _systems[i];
+                    if (system.hasInput && system.verifiedInputStamp != stamp && !system.SkipsCurrentSimulationPhase() &&
+                        !VerifiedInputAppliedTo(system.id, stamp))
+                        throw new MissingPredictionBaselineException(
+                            $"Missing authoritative input for {system.id} at tick {tick}.");
+                }
             }
         }
 

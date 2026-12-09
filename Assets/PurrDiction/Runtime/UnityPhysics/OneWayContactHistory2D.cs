@@ -29,50 +29,82 @@ namespace PurrNet.Prediction
         }
 
         private readonly Rigidbody2D _body;
-        private readonly Slot[] _slots;
+        private readonly int _capacity;
+        private Slot[] _slots;
         private readonly List<Pair> _passing = new List<Pair>();
-        private ContactPoint2D[] _contacts = new ContactPoint2D[16];
+        private static ContactPoint2D[] s_contacts = new ContactPoint2D[16];
 
         public OneWayContactHistory2D(Rigidbody2D body, int capacity)
         {
             _body = body;
-            _slots = new Slot[Mathf.Max(1, capacity)];
+            _capacity = Mathf.Max(1, capacity);
         }
+
+        private Slot[] EnsureSlots() => _slots ??= new Slot[_capacity];
 
         // Call with the state that enters the tick, after the previous physics step.
         public void Record(ulong tick)
         {
-            ref var slot = ref _slots[tick % (ulong)_slots.Length];
+            if (_slots != null)
+            {
+                ref var existing = ref _slots[tick % (ulong)_slots.Length];
+                // After a restore the contacts still describe the pose before it until the next step.
+                if (_restoredSinceStep && existing.Valid && existing.Tick == tick)
+                    return;
 
-            // After a restore the contacts still describe the pose before it until the next step.
-            if (_restoredSinceStep && slot.Valid && slot.Tick == tick)
+                existing.Tick = tick;
+                existing.Valid = true;
+                existing.Count = 0;
+
+                // A pair held apart has no contact, but it is still passing through.
+                for (var i = 0; i < _passing.Count; i++)
+                    Add(ref existing, _passing[i].Mine, _passing[i].Other);
+
+                if (_restoredSinceStep)
+                    return;
+
+                int existingCount = ReadContacts();
+                for (var i = 0; i < existingCount; i++)
+                {
+                    if (TryGetDisabledEffectorPair(s_contacts[i], out var mine, out var other))
+                        Add(ref existing, mine, other);
+                }
                 return;
-
-            slot.Tick = tick;
-            slot.Valid = true;
-            slot.Count = 0;
-
-            // A pair held apart has no contact, but it is still passing through.
-            for (var i = 0; i < _passing.Count; i++)
-                Add(ref slot, _passing[i].Mine, _passing[i].Other);
+            }
 
             if (_restoredSinceStep)
                 return;
 
+            // Lazily allocate the history ring only when this body actually encounters a one-way platform.
             int count = ReadContacts();
             for (var i = 0; i < count; i++)
             {
-                if (TryGetDisabledEffectorPair(_contacts[i], out var mine, out var other))
-                    Add(ref slot, mine, other);
+                if (!TryGetDisabledEffectorPair(s_contacts[i], out var mine, out var other))
+                    continue;
+                var slots = EnsureSlots();
+                ref var slot = ref slots[tick % (ulong)slots.Length];
+                slot.Tick = tick;
+                slot.Valid = true;
+                slot.Count = 0;
+                Add(ref slot, mine, other);
+                for (var j = i + 1; j < count; j++)
+                {
+                    if (TryGetDisabledEffectorPair(s_contacts[j], out var m2, out var o2))
+                        Add(ref slot, m2, o2);
+                }
+                return;
             }
         }
 
         // Call after the body's pose for the tick was restored, before the next physics step.
         public void Restore(ulong tick)
         {
+            _restoredSinceStep = true;
+            if (_slots == null)
+                return;
+
             ref var slot = ref _slots[tick % (ulong)_slots.Length];
             bool known = slot.Valid && slot.Tick == tick;
-            _restoredSinceStep = true;
 
             for (var i = _passing.Count - 1; i >= 0; i--)
             {
@@ -92,7 +124,7 @@ namespace PurrNet.Prediction
             int count = ReadContacts();
             for (var i = 0; i < count; i++)
             {
-                if (!TryGetDisabledEffectorPair(_contacts[i], out var mine, out var other) ||
+                if (!TryGetDisabledEffectorPair(s_contacts[i], out var mine, out var other) ||
                     Contains(ref slot, mine, other) || !mine.enabled)
                     continue;
                 mine.enabled = false;
@@ -117,11 +149,11 @@ namespace PurrNet.Prediction
             if (!_body)
                 return 0;
 
-            int count = _body.GetContacts(_contacts);
-            while (count == _contacts.Length)
+            int count = _body.GetContacts(s_contacts);
+            while (count == s_contacts.Length)
             {
-                _contacts = new ContactPoint2D[_contacts.Length * 2];
-                count = _body.GetContacts(_contacts);
+                s_contacts = new ContactPoint2D[s_contacts.Length * 2];
+                count = _body.GetContacts(s_contacts);
             }
             return count;
         }
@@ -169,6 +201,8 @@ namespace PurrNet.Prediction
             for (var i = 0; i < _passing.Count; i++)
                 Release(_passing[i]);
             _passing.Clear();
+            if (_slots == null)
+                return;
             for (var i = 0; i < _slots.Length; i++)
             {
                 _slots[i].Valid = false;

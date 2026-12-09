@@ -533,7 +533,7 @@ namespace PurrNet.Prediction.Tests.Editor
                 if (repeat)
                     continue;
                 if (tick == 16)
-                    Assert.That(deltas[0], Is.False, "a change touching every byte is written as an id-less full record");
+                    Assert.That(deltas[0], Is.True, "bit-0-aligned delta saves 4 bits over the 8-bit length prefix even when all 4 int bytes change");
                 AssertRecord(frame, 660, tick <= 15 ? 7 : ~7, tick > 11, deltas[0], 7);
             }
             Assert.That(frame.positionInBits, Is.EqualTo(writtenBits),

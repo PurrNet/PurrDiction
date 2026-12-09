@@ -33,8 +33,9 @@ namespace PurrNet.Prediction.Tests.Editor
                 int baselineCursor = baseline.positionInBits;
                 int currentCursor = current.positionInBits;
                 var untouched = (byte[])encoded.buffer.Clone();
-                int byteCount = (length + 7) / 8;
-                int encodedBits = ((byteCount + 7) / 8 + 1) * 8;
+                int totalChunks = length <= 1 ? length : 1 + ((length - 1 + 7) >> 3);
+                int lastChunkWidth = length == 1 ? 1 : Math.Min(8, length - (1 + ((totalChunks - 2) << 3)));
+                int encodedBits = totalChunks + lastChunkWidth;
 
                 bool written = InputHistoryDelta.TryWrite(encoded, previous, next);
                 int rawBits = length + (length < 128 ? 8 : 16);
@@ -69,24 +70,36 @@ namespace PurrNet.Prediction.Tests.Editor
         }
 
         [Test]
-        public void WireMasksOrderChangesAndZeroExtendTheFinalPartialByte()
+        public void WireMasksOrderChangesAndAlignBodyBytesAfterLeadingBit()
         {
-            var before = new byte[18];
-            var after = new byte[18];
-            after[0] = 0xab;
-            after[7] = 0xcd;
-            after[8] = 0xef;
-            after[17] = 0xff;
-            using var baseline = Input(before, 137, 3, out var previous);
-            using var current = Input(after, 137, 6, out var next);
+            // 137 bits = 1 leading bit (chunk 0) + 17 aligned body bytes (chunks 1..17) = 18 chunks (groups of 8, 8, 2).
+            using var baseline = new BitPacker(32);
+            using var current = new BitPacker(32);
+            baseline.WriteBits(0, 3);
+            current.WriteBits(0, 6);
+            baseline.WriteBits(1, 1); // bit 0 unchanged
+            current.WriteBits(1, 1);
+            var beforeBody = new byte[17];
+            var afterBody = new byte[17];
+            afterBody[0] = 0xab;  // chunk 1 (group 0 bit 1)
+            afterBody[6] = 0xcd;  // chunk 7 (group 0 bit 7)
+            afterBody[7] = 0xef;  // chunk 8 (group 1 bit 0)
+            afterBody[16] = 0x55; // chunk 17 (group 2 bit 1)
+            baseline.WriteBytes(beforeBody);
+            current.WriteBytes(afterBody);
+            var previous = new BitData(baseline, 3, 137);
+            var next = new BitData(current, 6, 137);
             using var encoded = new BitPacker(1);
             Assert.That(InputHistoryDelta.TryWrite(encoded, previous, next), Is.True);
-            Assert.That(encoded.positionInBits, Is.EqualTo(56));
-            Assert.That(encoded.ToByteData().span.ToArray(),
-                Is.EqualTo(new byte[] { 0x81, 0xab, 0xcd, 0x01, 0xef, 0x02, 0x01 }));
+            // Masks: 8 + 8 + 2 = 18 bits. Changed chunks: 4 * 8 = 32 bits. Total = 50 bits (down from 56 bits!).
+            Assert.That(encoded.positionInBits, Is.EqualTo(50));
+            encoded.ResetPositionAndMode(true);
+            using var decoded = new BitPacker(32);
+            InputHistoryDelta.Read(encoded, 50, previous, decoded);
+            Assert.That(new BitData(decoded, 0, 137).Equals(next), Is.True);
         }
 
-        [TestCase(16, 16, 2)]
+        [TestCase(64, 64, 8)]
         [TestCase(257, 257, 33)]
         [TestCase(128, 129, 1)]
         [TestCase(0, 0, 0)]
@@ -134,22 +147,28 @@ namespace PurrNet.Prediction.Tests.Editor
             }
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void NonzeroUnusedMaskOrPartialByteBitsAreRejected(bool partialByte)
+        [Test]
+        public void TightFinalMaskAndTailWidthHaveNoWastedPaddingBits()
         {
-            using var baseline = Input(new byte[9], 65, 0, out var previous);
+            // 66 bits = bit 0 (1b) + 8 body bytes (64b) + 1 tail bit (1b) = 10 chunks (groups of 8 and 2).
+            using var baseline = new BitPacker(16);
+            using var current = new BitPacker(16);
+            baseline.WriteBits(1, 1);
+            current.WriteBits(1, 1);
+            baseline.WriteBytes(new byte[8]);
+            current.WriteBytes(new byte[8]);
+            baseline.WriteBits(0, 1);
+            current.WriteBits(1, 1); // only final 1-bit chunk changed
+            var previous = new BitData(baseline, 0, 66);
+            var next = new BitData(current, 0, 66);
             using var encoded = new BitPacker(1);
-            encoded.WriteBits(0, 8); // First eight logical bytes are unchanged.
-            encoded.WriteBits(partialByte ? 1UL : 2UL, 8);
-            if (partialByte)
-                encoded.WriteBits(0x80, 8); // Last logical byte contains only one bit.
-            int end = encoded.positionInBits;
+            Assert.That(InputHistoryDelta.TryWrite(encoded, previous, next), Is.True);
+            // 8b mask (0) + 2b mask (0b10) + 1b value (1) = 11 bits total!
+            Assert.That(encoded.positionInBits, Is.EqualTo(11));
             encoded.ResetPositionAndMode(true);
-            using var output = new BitPacker(1);
-            Assert.Throws<MissingPredictionBaselineException>(() =>
-                InputHistoryDelta.Read(encoded, end, previous, output));
-            Assert.That(encoded.positionInBits, Is.LessThanOrEqualTo(end));
+            using var output = new BitPacker(16);
+            InputHistoryDelta.Read(encoded, 11, previous, output);
+            Assert.That(new BitData(output, 0, 66).Equals(next), Is.True);
         }
 
         [TestCase(97)]
@@ -222,35 +241,58 @@ namespace PurrNet.Prediction.Tests.Editor
                 if (reference == null)
                     Assert.That(actual.buffer, Is.EqualTo(untouched));
                 else
-                    expected.WriteBytes(reference);
+                {
+                    expected.WriteBitDataWithoutConsumingIt(new BitData(reference, 0, reference.positionInBits));
+                    reference.Dispose();
+                }
                 Assert.That(actual.positionInBits, Is.EqualTo(expected.positionInBits));
                 Assert.That(new BitData(actual, 0, actual.positionInBits).Equals(
                     new BitData(expected, 0, expected.positionInBits)), Is.True);
             }
         }
 
-        // Protocol reference over logical byte arrays, independent of BitData origins and writer buffering.
-        private static byte[] ReferencePatch(byte[] before, byte[] after, int length)
+        // Protocol reference over bit-0-aligned chunks, independent of BitData origins and writer buffering.
+        private static BitPacker ReferencePatch(byte[] before, byte[] after, int length)
         {
             if (length == 0) return null;
-            var encoded = new List<byte>();
-            for (int first = 0; first < before.Length; first += 8)
+            int totalChunks = length == 1 ? 1 : 1 + ((length - 1 + 7) >> 3);
+            static byte ReadChunk(byte[] arr, int chunk, int len)
             {
-                int maskPosition = encoded.Count;
-                encoded.Add(0);
-                for (int i = first; i < Math.Min(first + 8, before.Length); i++)
+                int bitOffset = chunk == 0 ? 0 : 1 + ((chunk - 1) << 3);
+                int width = chunk == 0 ? 1 : Math.Min(8, len - bitOffset);
+                int bytePos = bitOffset >> 3;
+                int shift = bitOffset & 7;
+                int v = arr[bytePos] >> shift;
+                if (shift + width > 8)
+                    v |= arr[bytePos + 1] << (8 - shift);
+                return (byte)(v & ((1 << width) - 1));
+            }
+            var encoded = new BitPacker(32);
+            for (int first = 0; first < totalChunks; first += 8)
+            {
+                int count = Math.Min(8, totalChunks - first);
+                byte mask = 0;
+                for (int i = 0; i < count; i++)
                 {
-                    int mask = (1 << Math.Min(8, length - i * 8)) - 1;
-                    byte value = (byte)(after[i] & mask);
-                    if ((before[i] & mask) == value) continue;
-                    encoded[maskPosition] |= (byte)(1 << (i - first));
-                    encoded.Add(value);
+                    if (ReadChunk(before, first + i, length) != ReadChunk(after, first + i, length))
+                        mask |= (byte)(1 << i);
+                }
+                encoded.WriteBits(mask, (byte)count);
+                for (int i = 0; i < count; i++)
+                {
+                    if ((mask & (1 << i)) == 0) continue;
+                    int c = first + i;
+                    int w = c == 0 ? 1 : Math.Min(8, length - (1 + ((c - 1) << 3)));
+                    encoded.WriteBits(ReadChunk(after, c, length), (byte)w);
                 }
             }
             int prefixBits = 8;
             for (int remaining = length >> 7; remaining != 0; remaining >>= 7)
                 prefixBits += 8;
-            return encoded.Count * 8 < length + prefixBits ? encoded.ToArray() : null;
+            if (encoded.positionInBits < length + prefixBits)
+                return encoded;
+            encoded.Dispose();
+            return null;
         }
 
         private static byte[] Pattern(int length)

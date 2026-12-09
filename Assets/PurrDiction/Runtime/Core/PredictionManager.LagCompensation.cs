@@ -39,7 +39,7 @@ namespace PurrNet.Prediction
             }
         }
 
-        private readonly Dictionary<PlayerID, History<ViewOffsetSample>> _viewOffsets = new();
+        private readonly Dictionary<PlayerID, History<ViewOffsetSample>> _viewOffsets = new(PredictionIdComparers.Players);
         private readonly List<PlayerID> _viewOffsetPlayerScratch = new();
         private History<ColliderTickSample> _colliderTickMap;
         private PredictionViewClock _viewClock;
@@ -239,26 +239,26 @@ namespace PurrNet.Prediction
             _colliderTickMap.Write(predictionTick, new ColliderTickSample { tickManagerTick = _tickManager.localTick });
         }
 
+        private void RemovePlayerLagCompensationOffsets(PlayerID player)
+        {
+            _viewOffsets.Remove(player);
+            _relayOffsets.Remove(player);
+        }
+
         private void CollectViewOffsets(ulong tick, List<PlayerViewOffset> into)
         {
             into.Clear();
-            if (!_forwardViewOffsets)
+            if (!_forwardViewOffsets || _viewOffsets.Count == 0)
                 return;
 
-            _viewOffsetPlayerScratch.Clear();
             foreach (var pair in _viewOffsets)
             {
-                if (pair.Value.TryGet(tick, out _))
-                    _viewOffsetPlayerScratch.Add(pair.Key);
+                if (pair.Value.TryGet(tick, out var sample))
+                    into.Add(new PlayerViewOffset(pair.Key, sample.quantized));
             }
 
-            _viewOffsetPlayerScratch.Sort(static (a, b) => a.id.value.CompareTo(b.id.value));
-            for (var i = 0; i < _viewOffsetPlayerScratch.Count; i++)
-            {
-                var player = _viewOffsetPlayerScratch[i];
-                _viewOffsets[player].TryGet(tick, out var sample);
-                into.Add(new PlayerViewOffset(player, sample.quantized));
-            }
+            if (into.Count > 1)
+                into.Sort(static (a, b) => a.player.id.value.CompareTo(b.player.id.value));
         }
 
         private PredictionViewClock EnsureViewClock()

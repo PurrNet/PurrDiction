@@ -112,29 +112,35 @@ namespace PurrNet.Prediction
             {
                 records.ResetPositionAndMode(false);
                 int recordCount = 0;
+                AddressedPredictionRecords.IdState idState = default;
 #if UNITY_PHYSICS_3D
                 if (physics3d && physics3d.TryGetExactVerifiedState(historicalTick, out var data3D) &&
                     !data3D.events.isDisposed && data3D.events.Count > 0)
                 {
                     PredictedPhysicsData projected = default;
+                    bool ownsOuter = false;
                     try
                     {
                         var state = data3D;
                         if (!timeline.isPassThrough)
                         {
-                            projected = PredictionPhysicsVisibility.Project(data3D,
-                                GetHistoricalHiddenPhysicsPieces(player, timeline, historicalTick));
+                            projected = PredictionPhysicsVisibility.ProjectShallow(data3D,
+                                GetHistoricalHiddenPhysicsPieces(player, timeline, historicalTick), out ownsOuter);
                             state = projected;
                         }
                         if (state.events.Count > 0)
                         {
                             payload.ResetPositionAndMode(false);
                             Packer<PredictedPhysicsData>.Write(payload, state);
-                            AddressedPredictionRecords.WriteRecord(records, physics3d.id, true, payload);
+                            AddressedPredictionRecords.WriteRecord(records, physics3d.id, true, payload, ref idState);
                             recordCount++;
                         }
                     }
-                    finally { projected.Dispose(); }
+                    finally
+                    {
+                        if (ownsOuter)
+                            projected.events.Dispose();
+                    }
                 }
 #endif
 #if UNITY_PHYSICS_2D
@@ -142,24 +148,29 @@ namespace PurrNet.Prediction
                     !data2D.events.isDisposed && data2D.events.Count > 0)
                 {
                     PredictedPhysics2DData projected = default;
+                    bool ownsOuter = false;
                     try
                     {
                         var state = data2D;
                         if (!timeline.isPassThrough)
                         {
-                            projected = PredictionPhysicsVisibility.Project(data2D,
-                                GetHistoricalHiddenPhysicsPieces(player, timeline, historicalTick));
+                            projected = PredictionPhysicsVisibility.ProjectShallow(data2D,
+                                GetHistoricalHiddenPhysicsPieces(player, timeline, historicalTick), out ownsOuter);
                             state = projected;
                         }
                         if (state.events.Count > 0)
                         {
                             payload.ResetPositionAndMode(false);
                             Packer<PredictedPhysics2DData>.Write(payload, state);
-                            AddressedPredictionRecords.WriteRecord(records, physics2d.id, true, payload);
+                            AddressedPredictionRecords.WriteRecord(records, physics2d.id, true, payload, ref idState);
                             recordCount++;
                         }
                     }
-                    finally { projected.Dispose(); }
+                    finally
+                    {
+                        if (ownsOuter)
+                            projected.events.Dispose();
+                    }
                 }
 #endif
                 if (recordCount == 0)

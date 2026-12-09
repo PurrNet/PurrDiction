@@ -144,18 +144,18 @@ namespace PurrNet.Prediction.Decoding
             var curExpanded = expandedB;
             var prevSpans = new List<PredictionManager.InputHistorySpan>();
             var curSpans = new List<PredictionManager.InputHistorySpan>();
+            uint viewOffset = 0;
             uint relayOffset = 0;
 
             try
             {
                 for (uint i = 0; i < tickCount; i++)
                 {
-                    if (payload.positionInBits + PredictionManager.ViewOffsetBits > endBit)
+                    if (payload.positionInBits >= endBit)
                         return stored;
-                    payload.ReadBits(PredictionManager.ViewOffsetBits);
-                    PredictionManager.ReadRelayOffset(payload, ref relayOffset, i == 0);
+                    PredictionManager.ReadViewOffset(payload, ref viewOffset);
+                    PredictionManager.ReadRelayOffset(payload, ref relayOffset);
                     uint blockBits = Packer<PackedUInt>.Read(payload);
-                    uint count = Packer<PackedUInt>.Read(payload);
                     int blockStart = payload.positionInBits;
                     if (blockBits > (uint)(endBit - blockStart))
                         return stored;
@@ -164,10 +164,19 @@ namespace PurrNet.Prediction.Decoding
                     curSpans.Clear();
                     bool indexedPrevious = false;
 
-                    bool keptRoster = i > 0 && count > 0 && Packer<bool>.Read(payload);
-                    if (keptRoster && !PredictionManager.ExpandUploadPatches(payload, blockStart + (int)blockBits, count,
-                            prevExpanded, prevSpans, curExpanded, curSpans))
-                        return stored;
+                    bool keptRoster = i > 0 && Packer<bool>.Read(payload);
+                    uint count;
+                    if (keptRoster)
+                    {
+                        count = (uint)prevSpans.Count;
+                        if (count > 0 && !PredictionManager.ExpandUploadPatches(payload, blockStart + (int)blockBits, count,
+                                prevExpanded, prevSpans, curExpanded, curSpans))
+                            return stored;
+                    }
+                    else
+                    {
+                        count = Packer<PackedUInt>.Read(payload);
+                    }
 
                     for (uint e = 0; !keptRoster && e < count; e++)
                     {
@@ -417,6 +426,17 @@ namespace PurrNet.Prediction.Decoding
             if (!hasHierarchy)
                 return null;
 
+            if (!ctx.full && !Packer<bool>.Read(frame))
+            {
+                var carried = CarryForward(_hierarchy, ctx.baseline);
+                Commit(_hierarchy, carried, ctx.tick, false);
+                return new PendingHierarchy
+                {
+                    result = carried,
+                    topology = carried.identity.state is PredictedHierarchyState carriedState ? carriedState : default
+                };
+            }
+
             PendingHierarchy pending = null;
             Exception failure = null;
             AddressedPredictionRecords.ReadOne((id, isFull, payload, bits) =>
@@ -637,8 +657,14 @@ namespace PurrNet.Prediction.Decoding
             var result = new RecordResult();
             if (full)
             {
-                uint staticCount = Packer<PackedUInt>.Read(payload);
-                uint staticHash = staticCount > 0 ? Packer<uint>.Read(payload) : 0;
+                uint staticCount = 0;
+                uint staticHash = 0;
+                if (payload.ReadBit())
+                {
+                    staticCount = Packer<PackedUInt>.Read(payload);
+                    if (staticCount > 0)
+                        staticHash = Packer<uint>.Read(payload);
+                }
                 result.staticModules = ResolveStaticModules(track, staticCount, staticHash);
 
                 if (Packer<bool>.Read(payload))

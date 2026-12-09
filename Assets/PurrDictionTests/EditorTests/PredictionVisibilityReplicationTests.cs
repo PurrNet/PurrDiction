@@ -880,9 +880,10 @@ namespace PurrNet.Prediction.Tests.Editor
             using var payload = BitPackerPool.Get();
 
             AddressedPredictionRecords.WriteSectionCount(3, frame);
-            WriteIntRecord(frame, payload, first, 10);
-            WriteIntRecord(frame, payload, siblingComponent, 20);
-            WriteIntRecord(frame, payload, distant, 30);
+            AddressedPredictionRecords.IdState idState = default;
+            WriteIntRecord(frame, payload, first, 10, ref idState);
+            WriteIntRecord(frame, payload, siblingComponent, 20, ref idState);
+            WriteIntRecord(frame, payload, distant, 30, ref idState);
 
             frame.ResetPositionAndMode(true);
 
@@ -912,13 +913,14 @@ namespace PurrNet.Prediction.Tests.Editor
             using var payload = BitPackerPool.Get();
 
             AddressedPredictionRecords.WriteSectionCount(3, frame);
-            WriteIntRecord(frame, payload, first, 111);
+            AddressedPredictionRecords.IdState idState = default;
+            WriteIntRecord(frame, payload, first, 111, ref idState);
 
             payload.ResetPositionAndMode(false);
             payload.WriteBits(0b101, 3);
-            AddressedPredictionRecords.WriteRecord(frame, unknown, false, payload);
+            AddressedPredictionRecords.WriteRecord(frame, unknown, false, payload, ref idState);
 
-            WriteIntRecord(frame, payload, last, 999);
+            WriteIntRecord(frame, payload, last, 999, ref idState);
             Packer<uint>.Write(frame, sentinel);
             int writtenBits = frame.positionInBits;
 
@@ -1127,11 +1129,12 @@ namespace PurrNet.Prediction.Tests.Editor
             BitPacker frame,
             BitPacker payload,
             PredictedComponentID id,
-            int value)
+            int value,
+            ref AddressedPredictionRecords.IdState idState)
         {
             payload.ResetPositionAndMode(false);
             payload.WriteBits((uint)value, 32);
-            AddressedPredictionRecords.WriteRecord(frame, id, true, payload);
+            AddressedPredictionRecords.WriteRecord(frame, id, true, payload, ref idState);
         }
 
         const BindingFlags InstanceFields =

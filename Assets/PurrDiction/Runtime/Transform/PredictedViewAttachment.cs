@@ -127,11 +127,22 @@ namespace PurrNet.Prediction
                 _ownsGraphics = true;
             }
 
+            if (!_cachedRotationValid || _cachedRotationEuler != _rotationOffset)
+            {
+                _cachedRotationEuler = _rotationOffset;
+                _cachedRotationQuat = Quaternion.Euler(_rotationOffset);
+                _cachedRotationValid = true;
+            }
+
             _anchor.GetPositionAndRotation(out var anchorPosition, out var anchorRotation);
             target.SetPositionAndRotation(
                 anchorPosition + anchorRotation * _positionOffset,
-                anchorRotation * Quaternion.Euler(_rotationOffset));
+                anchorRotation * _cachedRotationQuat);
         }
+
+        private Vector3 _cachedRotationEuler;
+        private Quaternion _cachedRotationQuat = Quaternion.identity;
+        private bool _cachedRotationValid;
 
         private void Release()
         {

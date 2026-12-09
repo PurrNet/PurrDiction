@@ -138,6 +138,8 @@ namespace PurrNet.Prediction
             currentState = state;
         }
 
+        private static ContactPoint[] s_contactScratch = new ContactPoint[16];
+
         public void RegisterEvent(PhysicsEventType type, PredictedIdentity caller, Collision other)
         {
             if (predictionManager && predictionManager.isVerifiedAndReplaying)
@@ -145,7 +147,12 @@ namespace PurrNet.Prediction
 
             if (PredictionManager.TryGetClosestPredictedID(other.gameObject, out var otherId))
             {
-                var state = currentState;
+                ref var state = ref currentState;
+                int contactCount = other.contactCount;
+                if (contactCount > s_contactScratch.Length)
+                    s_contactScratch = new ContactPoint[Math.Max(contactCount, s_contactScratch.Length * 2)];
+                int copied = contactCount > 0 ? other.GetContacts(s_contactScratch) : 0;
+
                 var ev = new PhysicsEvent
                 {
                     isTrigger = false,
@@ -156,17 +163,15 @@ namespace PurrNet.Prediction
                     {
                         impulse = other.impulse,
                         relativeVelocity = other.relativeVelocity,
-                        contacts = DisposableList<PhysicsContactPoint>.Create(other.contactCount)
+                        contacts = DisposableList<PhysicsContactPoint>.Create(copied)
                     }
                 };
 
-                for (var i = 0; i < other.contactCount; i++)
-                    ev.collision.contacts.Add(new PhysicsContactPoint(other.GetContact(i)));
+                for (var i = 0; i < copied; i++)
+                    ev.collision.contacts.Add(new PhysicsContactPoint(s_contactScratch[i]));
                 state.events.Add(ev);
 
-                if (!predictionManager.isVerifiedAndReplaying)
-                    TriggerEvent(predictionManager, ev);
-                currentState = state;
+                TriggerEvent(predictionManager, ev);
             }
         }
 
@@ -177,7 +182,7 @@ namespace PurrNet.Prediction
 
             if (PredictionManager.TryGetClosestPredictedID(other.gameObject, out var otherId))
             {
-                var state = currentState;
+                ref var state = ref currentState;
                 var ev = new PhysicsEvent
                 {
                     isTrigger = true,
@@ -188,9 +193,7 @@ namespace PurrNet.Prediction
 
                 state.events.Add(ev);
 
-                if (!predictionManager.isVerifiedAndReplaying)
-                    TriggerEvent(predictionManager, ev);
-                currentState = state;
+                TriggerEvent(predictionManager, ev);
             }
         }
 

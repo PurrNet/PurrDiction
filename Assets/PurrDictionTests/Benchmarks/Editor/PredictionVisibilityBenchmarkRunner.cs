@@ -1893,6 +1893,7 @@ namespace PurrNet.Prediction.Benchmarks.Editor
             {
                 _records.ResetPositionAndMode(false);
                 int writtenCount = 0;
+                AddressedPredictionRecords.IdState idState = default;
 
                 for (var i = 0; i < _ids.Length; i++)
                 {
@@ -1903,7 +1904,8 @@ namespace PurrNet.Prediction.Benchmarks.Editor
                         _records,
                         _ids[i],
                         isFullState: false,
-                        _payload);
+                        _payload,
+                        ref idState);
                     writtenCount++;
                 }
 
@@ -1976,6 +1978,7 @@ namespace PurrNet.Prediction.Benchmarks.Editor
                 AddressedPredictionRecords.WriteSectionCount(
                     _ids.Length,
                     _destination);
+                AddressedPredictionRecords.IdState idState = default;
 
                 for (var i = 0; i < _ids.Length; i++)
                 {
@@ -1983,7 +1986,8 @@ namespace PurrNet.Prediction.Benchmarks.Editor
                         _destination,
                         _ids[i],
                         isFullState: (i & 1) == 0,
-                        _payload);
+                        _payload,
+                        ref idState);
                 }
 
                 serializedBits = _destination.positionInBits;

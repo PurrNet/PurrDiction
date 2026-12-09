@@ -23,10 +23,42 @@ namespace PurrNet.Prediction
             }
         }
 
+        internal static int aliveCount;
+        private bool _countedAlive;
+
         private PredictedComponentID? _resolved;
         private bool _dirty = true;
         private PredictedComponentID? _pendingParent;
         private bool _hasPendingParent;
+
+        private void Awake()
+        {
+            if (!_countedAlive)
+            {
+                _countedAlive = true;
+                aliveCount++;
+            }
+        }
+
+        internal override void Setup(NetworkManager manager, PredictionManager world, PredictedComponentID id, PlayerID? owner)
+        {
+            if (!_countedAlive)
+            {
+                _countedAlive = true;
+                aliveCount++;
+            }
+            base.Setup(manager, world, id, owner);
+        }
+
+        protected override void OnDestroy()
+        {
+            if (_countedAlive)
+            {
+                _countedAlive = false;
+                aliveCount--;
+            }
+            base.OnDestroy();
+        }
 
         protected override void OnTransformParentChanged()
         {

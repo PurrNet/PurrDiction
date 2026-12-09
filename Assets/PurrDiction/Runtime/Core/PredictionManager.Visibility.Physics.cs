@@ -17,11 +17,11 @@ namespace PurrNet.Prediction
             public ulong cachedAtLocalTick = ulong.MaxValue;
             public ulong tickA = ulong.MaxValue;
             public ulong tickB = ulong.MaxValue;
-            public readonly HashSet<PredictedObjectID> piecesA = new ();
-            public readonly HashSet<PredictedObjectID> piecesB = new ();
+            public readonly HashSet<PredictedObjectID> piecesA = new (PredictionIdComparers.Objects);
+            public readonly HashSet<PredictedObjectID> piecesB = new (PredictionIdComparers.Objects);
         }
 
-        readonly Dictionary<PlayerID, HiddenPiecesScratch> _hiddenPiecesScratchByPlayer = new ();
+        readonly Dictionary<PlayerID, HiddenPiecesScratch> _hiddenPiecesScratchByPlayer = new (PredictionIdComparers.Players);
 
         // The 3D and 2D writers share hidden-piece scans for the current and baseline ticks.
         HashSet<PredictedObjectID> GetHiddenPiecesAt(
@@ -194,14 +194,21 @@ namespace PurrNet.Prediction
                     $"No authoritative hierarchy state exists for 3D physics tick {tick}.");
             }
 
-            PredictedPhysicsData currentProjection;
-            using (BuildVisibilityPhysics3DProjectionMarker.Auto())
+            bool currentHasEvents = !currentGlobal.events.isDisposed && currentGlobal.events.Count > 0;
+            PredictedPhysicsData currentProjection = currentGlobal;
+            bool ownsCurrentList = false;
+            if (currentHasEvents)
             {
-                currentProjection = PredictionPhysicsVisibility.Project(
-                    currentGlobal,
-                    GetHiddenPiecesAt(receiver, timeline, currentHierarchy, tick));
+                using (BuildVisibilityPhysics3DProjectionMarker.Auto())
+                {
+                    currentProjection = PredictionPhysicsVisibility.ProjectShallow(
+                        currentGlobal,
+                        GetHiddenPiecesAt(receiver, timeline, currentHierarchy, tick),
+                        out ownsCurrentList);
+                }
             }
             PredictedPhysicsData baselineProjection = default;
+            bool ownsBaselineList = false;
             bool changed;
 
             try
@@ -216,15 +223,20 @@ namespace PurrNet.Prediction
                         out _,
                         out PredictedHierarchyState baselineHierarchy))
                 {
-                    using (BuildVisibilityPhysics3DProjectionMarker.Auto())
+                    baselineProjection = baselineGlobal;
+                    if (!baselineGlobal.events.isDisposed && baselineGlobal.events.Count > 0)
                     {
-                        baselineProjection = PredictionPhysicsVisibility.Project(
-                            baselineGlobal,
-                            GetHiddenPiecesAt(
-                                receiver,
-                                timeline,
-                                baselineHierarchy,
-                                baselineTick));
+                        using (BuildVisibilityPhysics3DProjectionMarker.Auto())
+                        {
+                            baselineProjection = PredictionPhysicsVisibility.ProjectShallow(
+                                baselineGlobal,
+                                GetHiddenPiecesAt(
+                                    receiver,
+                                    timeline,
+                                    baselineHierarchy,
+                                    baselineTick),
+                                out ownsBaselineList);
+                        }
                     }
                     changed = physics3d.RunWriteProjectedState(
                         receiver,
@@ -246,8 +258,10 @@ namespace PurrNet.Prediction
             }
             finally
             {
-                baselineProjection.Dispose();
-                currentProjection.Dispose();
+                if (ownsBaselineList)
+                    baselineProjection.events.Dispose();
+                if (ownsCurrentList)
+                    currentProjection.events.Dispose();
             }
 
             return changed;
@@ -307,14 +321,21 @@ namespace PurrNet.Prediction
                     $"No authoritative hierarchy state exists for 2D physics tick {tick}.");
             }
 
-            PredictedPhysics2DData currentProjection;
-            using (BuildVisibilityPhysics2DProjectionMarker.Auto())
+            bool currentHasEvents = !currentGlobal.events.isDisposed && currentGlobal.events.Count > 0;
+            PredictedPhysics2DData currentProjection = currentGlobal;
+            bool ownsCurrentList = false;
+            if (currentHasEvents)
             {
-                currentProjection = PredictionPhysicsVisibility.Project(
-                    currentGlobal,
-                    GetHiddenPiecesAt(receiver, timeline, currentHierarchy, tick));
+                using (BuildVisibilityPhysics2DProjectionMarker.Auto())
+                {
+                    currentProjection = PredictionPhysicsVisibility.ProjectShallow(
+                        currentGlobal,
+                        GetHiddenPiecesAt(receiver, timeline, currentHierarchy, tick),
+                        out ownsCurrentList);
+                }
             }
             PredictedPhysics2DData baselineProjection = default;
+            bool ownsBaselineList = false;
             bool changed;
 
             try
@@ -329,15 +350,20 @@ namespace PurrNet.Prediction
                         out _,
                         out PredictedHierarchyState baselineHierarchy))
                 {
-                    using (BuildVisibilityPhysics2DProjectionMarker.Auto())
+                    baselineProjection = baselineGlobal;
+                    if (!baselineGlobal.events.isDisposed && baselineGlobal.events.Count > 0)
                     {
-                        baselineProjection = PredictionPhysicsVisibility.Project(
-                            baselineGlobal,
-                            GetHiddenPiecesAt(
-                                receiver,
-                                timeline,
-                                baselineHierarchy,
-                                baselineTick));
+                        using (BuildVisibilityPhysics2DProjectionMarker.Auto())
+                        {
+                            baselineProjection = PredictionPhysicsVisibility.ProjectShallow(
+                                baselineGlobal,
+                                GetHiddenPiecesAt(
+                                    receiver,
+                                    timeline,
+                                    baselineHierarchy,
+                                    baselineTick),
+                                out ownsBaselineList);
+                        }
                     }
                     changed = physics2d.RunWriteProjectedState(
                         receiver,
@@ -359,8 +385,10 @@ namespace PurrNet.Prediction
             }
             finally
             {
-                baselineProjection.Dispose();
-                currentProjection.Dispose();
+                if (ownsBaselineList)
+                    baselineProjection.events.Dispose();
+                if (ownsCurrentList)
+                    currentProjection.events.Dispose();
             }
 
             return changed;

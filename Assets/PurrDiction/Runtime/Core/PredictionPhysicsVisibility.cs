@@ -22,16 +22,56 @@ namespace PurrNet.Prediction
             int count = source.events.isDisposed ? 0 : source.events.Count;
             var events = DisposableList<PhysicsEvent>.Create(count);
 
+            if (hiddenPieces == null || hiddenPieces.Count == 0)
+            {
+                for (var i = 0; i < count; i++)
+                    events.Add(source.events[i].Duplicate());
+            }
+            else
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    var physicsEvent = source.events[i];
+                    if (IsVisible(physicsEvent.me, hiddenPieces) &&
+                        IsVisible(physicsEvent.other, hiddenPieces))
+                    {
+                        events.Add(physicsEvent.Duplicate());
+                    }
+                }
+            }
+
+            return new PredictedPhysicsData
+            {
+                events = events
+            };
+        }
+
+        // Shallow read-only projection for serialization: borrows inner contact lists without deep-copying them.
+        // Callers must dispose only the outer events list (events.Dispose()), never PredictedPhysicsData.Dispose().
+        public static PredictedPhysicsData ProjectShallow(
+            in PredictedPhysicsData source,
+            HashSet<PredictedObjectID> hiddenPieces,
+            out bool ownsOuterList)
+        {
+            int count = source.events.isDisposed ? 0 : source.events.Count;
+            if (count == 0 || hiddenPieces == null || hiddenPieces.Count == 0)
+            {
+                ownsOuterList = false;
+                return source;
+            }
+
+            var events = DisposableList<PhysicsEvent>.Create(count);
             for (var i = 0; i < count; i++)
             {
                 var physicsEvent = source.events[i];
                 if (IsVisible(physicsEvent.me, hiddenPieces) &&
                     IsVisible(physicsEvent.other, hiddenPieces))
                 {
-                    events.Add(physicsEvent.Duplicate());
+                    events.Add(physicsEvent);
                 }
             }
 
+            ownsOuterList = true;
             return new PredictedPhysicsData
             {
                 events = events
@@ -47,16 +87,54 @@ namespace PurrNet.Prediction
             int count = source.events.isDisposed ? 0 : source.events.Count;
             var events = DisposableList<Physics2DEvent>.Create(count);
 
+            if (hiddenPieces == null || hiddenPieces.Count == 0)
+            {
+                for (var i = 0; i < count; i++)
+                    events.Add(source.events[i].Duplicate());
+            }
+            else
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    var physicsEvent = source.events[i];
+                    if (IsVisible(physicsEvent.me, hiddenPieces) &&
+                        IsVisible(physicsEvent.other, hiddenPieces))
+                    {
+                        events.Add(physicsEvent.Duplicate());
+                    }
+                }
+            }
+
+            return new PredictedPhysics2DData
+            {
+                events = events
+            };
+        }
+
+        public static PredictedPhysics2DData ProjectShallow(
+            in PredictedPhysics2DData source,
+            HashSet<PredictedObjectID> hiddenPieces,
+            out bool ownsOuterList)
+        {
+            int count = source.events.isDisposed ? 0 : source.events.Count;
+            if (count == 0 || hiddenPieces == null || hiddenPieces.Count == 0)
+            {
+                ownsOuterList = false;
+                return source;
+            }
+
+            var events = DisposableList<Physics2DEvent>.Create(count);
             for (var i = 0; i < count; i++)
             {
                 var physicsEvent = source.events[i];
                 if (IsVisible(physicsEvent.me, hiddenPieces) &&
                     IsVisible(physicsEvent.other, hiddenPieces))
                 {
-                    events.Add(physicsEvent.Duplicate());
+                    events.Add(physicsEvent);
                 }
             }
 
+            ownsOuterList = true;
             return new PredictedPhysics2DData
             {
                 events = events

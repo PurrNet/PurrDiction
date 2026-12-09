@@ -31,6 +31,11 @@ namespace PurrNet.Prediction
             return (ulong)(time / predictionManager.tickDelta);
         }
 
+        protected override PredictedTimeState GetFirstStateBaseline() => new PredictedTimeState
+        {
+            timeScale = 1f
+        };
+
         protected override void GetUnityState(ref PredictedTimeState state)
         {
             state.timeScale = Time.timeScale;
@@ -38,7 +43,8 @@ namespace PurrNet.Prediction
 
         protected override void SetUnityState(PredictedTimeState state)
         {
-            Time.timeScale = state.timeScale;
+            if (Time.timeScale != state.timeScale)
+                Time.timeScale = state.timeScale;
         }
 
         protected override void Simulate(ref PredictedTimeState state, sfloat delta)

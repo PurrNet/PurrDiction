@@ -543,29 +543,37 @@ namespace PurrNet.Prediction
         private void WriteStaticModuleRosterHeader(BitPacker packer)
         {
             GetStaticModuleRoster(out int count, out uint hash);
+            if (count == 0)
+            {
+                packer.WriteBit(false);
+                return;
+            }
+
+            packer.WriteBit(true);
             Packer<PackedUInt>.Write(packer, (uint)count);
-            if (count > 0)
-                Packer<uint>.Write(packer, hash);
+            Packer<uint>.Write(packer, hash);
         }
 
         private void ValidateStaticModuleRosterHeader(BitPacker packer)
         {
-            PackedUInt remoteCount = default;
-            Packer<PackedUInt>.Read(packer, ref remoteCount);
-
+            uint remoteCount = 0;
             uint remoteHash = 0;
-            if (remoteCount.value > 0)
-                remoteHash = Packer<uint>.Read(packer);
+            if (packer.ReadBit())
+            {
+                remoteCount = Packer<PackedUInt>.Read(packer);
+                if (remoteCount > 0)
+                    remoteHash = Packer<uint>.Read(packer);
+            }
 
             GetStaticModuleRoster(out int localCount, out uint localHash);
 
-            if (remoteCount.value == (uint)localCount &&
-                (remoteCount.value == 0 || remoteHash == localHash))
+            if (remoteCount == (uint)localCount &&
+                (remoteCount == 0 || remoteHash == localHash))
                 return;
 
             throw new PredictedModuleRosterMismatchException(
                 $"Static module roster mismatch on '{GetType().Name}' {id}: " +
-                $"the sender has {remoteCount.value} static modules (roster hash {remoteHash:X8}), " +
+                $"the sender has {remoteCount} static modules (roster hash {remoteHash:X8}), " +
                 $"this peer has {localCount} ({DescribeStaticModuleRoster()}). " +
                 "Module registration must run identically on every peer; check owner-conditional " +
                 "RegisterModule calls (for example isOwner branches in LateAwake).");

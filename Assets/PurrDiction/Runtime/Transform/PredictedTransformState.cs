@@ -39,7 +39,14 @@ namespace PurrNet.Prediction
                 new CompressedFloat(state.unityPosition.y),
                 new CompressedFloat(state.unityPosition.z)
             );
-            unityRotation = new PackedQuaternion(state.unityRotation);
+            unityRotation = new PackedQuaternion(CanonicalizeRotation(state.unityRotation));
+        }
+
+        internal static Quaternion CanonicalizeRotation(Quaternion q)
+        {
+            if (q.w < 0f || (q.w == 0f && (q.x < 0f || (q.x == 0f && (q.y < 0f || (q.y == 0f && q.z < 0f))))))
+                return new Quaternion(-q.x, -q.y, -q.z, -q.w);
+            return q;
         }
 
         public void Dispose() { }
@@ -53,7 +60,7 @@ namespace PurrNet.Prediction
         public PredictedTransformHalfState(PredictedTransformState state)
         {
             unityPosition = state.unityPosition;
-            unityRotation = state.unityRotation;
+            unityRotation = PredictedTransformCompressedState.CanonicalizeRotation(state.unityRotation);
         }
 
         public void Dispose() { }

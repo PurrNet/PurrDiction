@@ -942,6 +942,9 @@ namespace PurrNet.Prediction
             _replayFrozenSystems.Clear();
             _systemsCount = 0;
             _inputHistorySystems = 0;
+            _deterministicSystemsCount = 0;
+            _softCorrectionReplaySimulatingCount = 0;
+            _lastPolicySyncEpoch = -1;
             _nextSystemId = 0;
             localTick = 1;
             localTickInContext = 1;
@@ -1192,15 +1195,28 @@ namespace PurrNet.Prediction
             }
 
             var myObjId = pid.objectId.instanceId.value;
+            var myCompId = pid.componentId.value;
             int posToInsert = _systemsCount;
 
-            for (int i = 0; i < _systemsCount; i++)
+            if (_systemsCount > 0)
             {
-                var curObjId = _systems[i].id.objectId.instanceId.value;
-                if (curObjId > myObjId || curObjId == myObjId && _systems[i].id.componentId.value > pid.componentId.value)
+                var lastId = _systems[_systemsCount - 1].id;
+                var lastObjId = lastId.objectId.instanceId.value;
+                if (lastObjId > myObjId || (lastObjId == myObjId && lastId.componentId.value > myCompId))
                 {
-                    posToInsert = i;
-                    break;
+                    int lo = 0;
+                    int hi = _systemsCount - 1;
+                    while (lo < hi)
+                    {
+                        int mid = lo + ((hi - lo) >> 1);
+                        var midId = _systems[mid].id;
+                        var midObjId = midId.objectId.instanceId.value;
+                        if (midObjId > myObjId || (midObjId == myObjId && midId.componentId.value > myCompId))
+                            hi = mid;
+                        else
+                            lo = mid + 1;
+                    }
+                    posToInsert = lo;
                 }
             }
 
@@ -1208,17 +1224,26 @@ namespace PurrNet.Prediction
             ++_systemsCount;
             if (system.hasInput)
                 ++_inputHistorySystems;
+            if (system.isDeterministic)
+                ++_deterministicSystemsCount;
 
             if (isReplaying && system.UsesSoftCorrectionTimeline() && !preserveState)
             {
                 system.OnReplayEnd();
                 system.SetSoftCorrectionReplaySimulation(true);
+                ++_softCorrectionReplaySimulatingCount;
             }
             else if (isReplaying && preserveState && system.UsesSoftCorrectionTimeline())
             {
                 system.SetSkipReplaySpawnInitialization(true);
             }
         }
+
+        private int _deterministicSystemsCount;
+        private int _softCorrectionReplaySimulatingCount;
+        private int _lastPolicySyncEpoch = -1;
+        private uint _lastPolicySyncRevision;
+        private readonly List<PredictedIdentity> _ownedInputScratch = new ();
 
         public void UnregisterInstance(PredictedIdentity predictedIdentity)
         {
@@ -1243,9 +1268,11 @@ namespace PurrNet.Prediction
                 _systems.RemoveAt(systemIndex);
                 --_systemsCount;
                 if (predictedIdentity.hasInput)
-                {
                     --_inputHistorySystems;
-                }
+                if (predictedIdentity.isDeterministic)
+                    --_deterministicSystemsCount;
+                if (predictedIdentity.IsSoftCorrectionReplaySimulating() && _softCorrectionReplaySimulatingCount > 0)
+                    --_softCorrectionReplaySimulatingCount;
                 predictedIdentity.RecordCompletedRegistrationPolicy();
             }
         }
@@ -1280,6 +1307,7 @@ namespace PurrNet.Prediction
                 input.Clear();
             _pendingFullSync.RemoveAll(pending => pending == player);
             RemovePlayerVisibility(player);
+            RemovePlayerLagCompensationOffsets(player);
 
             var frames = _clientFrames.Count;
             for (var i = 0; i < frames; i++)
@@ -1446,33 +1474,49 @@ namespace PurrNet.Prediction
                     RecordLocalRelayOffset(localTick);
             }
 
-            using var ownedIdentities = DisposableList<PredictedIdentity>.Create(_systemsCount);
+            _ownedInputScratch.Clear();
 
-            for (var i = 0; i < _systemsCount; i++)
+            if (_inputHistorySystems > 0)
             {
-                var system = _systems[i];
-                bool controller = system.IsOwner(myPlayer, cachedIsServer);
-                if (controller)
-                    ownedIdentities.Add(system);
-                system.PrepareInput(cachedIsServer, controller, localTick, _extrapolateMissingInputs);
-            }
+                uint preRev = _systems.revision;
+                for (var i = 0; i < _systemsCount; i++)
+                {
+                    var system = _systems[i];
+                    if (!system.hasInput)
+                        continue;
+                    bool controller = system.IsOwner(myPlayer, cachedIsServer);
+                    if (controller && !cachedIsServer)
+                        _ownedInputScratch.Add(system);
+                    system.PrepareInput(cachedIsServer, controller, localTick, _extrapolateMissingInputs);
+                }
 
-            // Input preparation can insert new identities before the current iteration index.
-            for (var i = 0; i < _systemsCount; i++)
-            {
-                var system = _systems[i];
-                if (!system.hasInput || system.HasInputAt(localTick))
-                    continue;
-                bool controller = system.IsOwner(myPlayer, cachedIsServer);
-                if (controller)
-                    ownedIdentities.Add(system);
-                system.PrepareInput(cachedIsServer, controller, localTick, _extrapolateMissingInputs);
+                // Input preparation can insert new identities before the current iteration index.
+                if (_systems.revision != preRev)
+                {
+                    for (var i = 0; i < _systemsCount; i++)
+                    {
+                        var system = _systems[i];
+                        if (!system.hasInput || system.HasInputAt(localTick))
+                            continue;
+                        bool controller = system.IsOwner(myPlayer, cachedIsServer);
+                        if (controller && !cachedIsServer)
+                            _ownedInputScratch.Add(system);
+                        system.PrepareInput(cachedIsServer, controller, localTick, _extrapolateMissingInputs);
+                    }
+                }
             }
 
             if (!cachedIsServer)
             {
-                for (var i = 0; i < _systemsCount; i++)
-                    _systems[i].SynchronizeEffectivePredictionPolicy();
+                int epoch = SimulationSkipEpoch.value;
+                uint rev = _systems.revision;
+                if (_lastPolicySyncEpoch != epoch || _lastPolicySyncRevision != rev)
+                {
+                    _lastPolicySyncEpoch = epoch;
+                    _lastPolicySyncRevision = rev;
+                    for (var i = 0; i < _systemsCount; i++)
+                        _systems[i].SynchronizeEffectivePredictionPolicy();
+                }
             }
 
             using (SaveHistoryMarker.Auto())
@@ -1570,13 +1614,13 @@ namespace PurrNet.Prediction
             }
             performance.LateDone(lateStarted);
 
-            using (SaveHistoryMarker.Auto())
+            var eventHandlers = _systems.eventHandlers;
+            if (eventHandlers.Count > 0)
             {
-                for (var i = 0; i < _systemsCount; i++)
+                using (SaveHistoryMarker.Auto())
                 {
-                    var system = _systems[i];
-                    if (system.isEventHandler)
-                        system.RunSaveState(localTick);
+                    for (var i = 0; i < eventHandlers.Count; i++)
+                        eventHandlers[i].RunSaveState(localTick);
                 }
             }
 
@@ -1607,7 +1651,7 @@ namespace PurrNet.Prediction
 
             if (cachedIsServer)
                 FinalizeTickOnServer(cachedIsClient);
-            else FinalizeInputOnClient(ownedIdentities);
+            else FinalizeInputOnClientList(_ownedInputScratch);
 
             isSimulating = false;
 
@@ -1735,8 +1779,10 @@ namespace PurrNet.Prediction
 
         private void CacheInputPayload(ulong firstTick, uint tickCount, BitPacker payload)
         {
-            _cachedInputPayload?.Dispose();
-            _cachedInputPayload = BitPackerPool.Get();
+            if (_cachedInputPayload == null)
+                _cachedInputPayload = BitPackerPool.Get();
+            else
+                _cachedInputPayload.ResetPositionAndMode(false);
             _cachedInputPayload.WriteBitsWithoutConsumingIt(payload, payload.positionInBits);
             _cachedInputFirstTick = firstTick;
             _cachedInputTickCount = tickCount;
@@ -1766,20 +1812,29 @@ namespace PurrNet.Prediction
             payload.WriteBitsWithoutConsumingIt(_cachedInputPayload, _cachedInputPayload.positionInBits);
 
             if (_cachedInputFragmented)
-                SendInputToServerFragmented(_cachedInputFirstTick, _cachedInputTickCount, _ackedServerTick, payload);
-            else SendInputToServer(_cachedInputFirstTick, _cachedInputTickCount, _ackedServerTick, payload);
+                SendInputToServerFragmented(_cachedInputFirstTick, (byte)_cachedInputTickCount,
+                    unchecked((long)(_ackedServerTick - _cachedInputFirstTick)), payload);
+            else SendInputToServer(_cachedInputFirstTick, (byte)_cachedInputTickCount,
+                    unchecked((long)(_ackedServerTick - _cachedInputFirstTick)), payload);
 
             inputSendsTotal++;
             inputBytesSentTotal += (ulong)payload.positionInBytes;
             inputTicksSentTotal += _cachedInputTickCount;
         }
 
+        // Kept for reflection-based upload tests that pass DisposableList<PredictedIdentity>.
         private void FinalizeInputOnClient(DisposableList<PredictedIdentity> ownedIdentities)
+            => FinalizeInputOnClientList(ownedIdentities.list);
+
+        private void FinalizeInputOnClientList(List<PredictedIdentity> ownedIdentities)
         {
             try
             {
                 for (var systemIdx = 0; systemIdx < _systemsCount; systemIdx++)
-                    _systems[systemIdx].RunGetLatestUnityState();
+                {
+                    if (_systems.RunsExtra(systemIdx, PredictedIdentity.GetUnityStatePhase))
+                        _systems[systemIdx].RunGetLatestUnityState();
+                }
             }
             catch (Exception e)
             {
@@ -1805,6 +1860,7 @@ namespace PurrNet.Prediction
             PrepareUploadTickBlocks();
 
             uint tickCount = 0;
+            uint previousViewOffset = 0;
             uint previousRelayOffset = 0;
             UploadTickBlock previous = null;
 
@@ -1826,10 +1882,9 @@ namespace PurrNet.Prediction
                 }
 
                 int blockBits = wire.positionInBits;
-                payload.WriteBits(GetUploadViewOffset(tick), ViewOffsetBits);
-                WriteRelayOffset(payload, GetUploadRelayOffset(tick), ref previousRelayOffset, previous == null);
+                WriteViewOffset(payload, GetUploadViewOffset(tick), ref previousViewOffset);
+                WriteRelayOffset(payload, GetUploadRelayOffset(tick), ref previousRelayOffset);
                 Packer<PackedUInt>.Write(payload, (uint)blockBits);
-                Packer<PackedUInt>.Write(payload, (uint)entry.spans.Count);
                 payload.WriteBitsWithoutConsumingIt(wire, blockBits);
                 tickCount += 1;
                 previous = entry;
@@ -1839,8 +1894,10 @@ namespace PurrNet.Prediction
             _lastInputSendTime = Time.unscaledTimeAsDouble;
 
             if (payload.positionInBytes >= InputMtu)
-                SendInputToServerFragmented(firstTick, tickCount, _ackedServerTick, payload);
-            else SendInputToServer(firstTick, tickCount, _ackedServerTick, payload);
+                SendInputToServerFragmented(firstTick, (byte)tickCount,
+                    unchecked((long)(_ackedServerTick - firstTick)), payload);
+            else SendInputToServer(firstTick, (byte)tickCount,
+                    unchecked((long)(_ackedServerTick - firstTick)), payload);
 
             inputSendsTotal++;
             inputBytesSentTotal += (ulong)payload.positionInBytes;
@@ -1886,7 +1943,7 @@ namespace PurrNet.Prediction
                 _uploadTickBlocks[i].valid = false;
         }
 
-        private UploadTickBlock GetUploadTickBlock(ulong tick, DisposableList<PredictedIdentity> owned)
+        private UploadTickBlock GetUploadTickBlock(ulong tick, List<PredictedIdentity> owned)
         {
             var entry = _uploadTickBlocks[(int)(tick % (ulong)_uploadTickBlocks.Length)];
             if (entry.valid && entry.tick == tick)
@@ -1934,22 +1991,24 @@ namespace PurrNet.Prediction
         }
 
         // A tick that follows another in the same upload states whether it keeps that tick's roster;
-        // a kept roster drops the ids and may patch each changed input instead of resending it.
+        // a kept roster drops the count and ids and may patch each changed input instead of resending it.
         private void EncodeUploadWire(UploadTickBlock entry, UploadTickBlock previous, BitPacker wire)
         {
             wire.ResetPositionAndMode(false);
             var spans = entry.spans;
-            if (previous != null && spans.Count > 0)
+            if (previous != null)
             {
                 bool sameRoster = SameInputRoster(spans, previous.spans);
                 Packer<bool>.Write(wire, sameRoster);
                 if (sameRoster)
                 {
-                    EncodeUploadPatches(entry, previous, wire);
+                    if (spans.Count > 0)
+                        EncodeUploadPatches(entry, previous, wire);
                     return;
                 }
             }
 
+            Packer<PackedUInt>.Write(wire, (uint)spans.Count);
             bool indexedPrevious = false;
             for (var s = 0; s < spans.Count; s++)
             {
@@ -2041,14 +2100,18 @@ namespace PurrNet.Prediction
                 for (var systemIdx = 0; systemIdx < _systemsCount; systemIdx++)
                 {
                     var system = _systems[systemIdx];
-                    system.GetLatestUnityState();
+                    if (_systems.RunsExtra(systemIdx, PredictedIdentity.GetUnityStatePhase))
+                        system.GetLatestUnityState();
                     system.RunUpdateRollbackInterpolation(tickDelta, false);
                 }
             }
             else
             {
                 for (var systemIdx = 0; systemIdx < _systemsCount; systemIdx++)
-                    _systems[systemIdx].GetLatestUnityState();
+                {
+                    if (_systems.RunsExtra(systemIdx, PredictedIdentity.GetUnityStatePhase))
+                        _systems[systemIdx].GetLatestUnityState();
+                }
             }
         }
 
@@ -2085,6 +2148,17 @@ namespace PurrNet.Prediction
                     !hierarchy.TryGetVerifiedState(baselineTick + 1, out _, out _);
                 clientFrame.requiresFullCheckpoint |= clientFrame.fullFrame;
                 clientFrame.fullFrame = clientFrame.requiresFullCheckpoint || historyUnavailable;
+
+                if (!clientFrame.fullFrame &&
+                    !clientFrame.frameSendSchedule.ShouldSend(localTick, tickRate, serverUpdateRate))
+                {
+                    clientFrame.preparedFrameTick = 0;
+                    clientFrame.preparedVisibilityTick = 0;
+                    clientFrame.sharedSectionIndex = -1;
+                    clientFrame.sharedSectionBits = 0;
+                    _clientFrames[j] = clientFrame;
+                    continue;
+                }
 
                 clientFrame.preparedFrameTick = localTick;
                 clientFrame.preparedBaselineTick = baselineTick;
@@ -2335,7 +2409,8 @@ namespace PurrNet.Prediction
                 int sharedStart = 0;
                 int sharedBits = 0;
                 var shared = _emptyFramePart;
-                if (!fullFrame && clientFrame.sharedSectionIndex >= 0 && clientFrame.sharedSectionBits > 0 &&
+                if (!fullFrame && clientFrame.sharedSectionIndex >= 0 &&
+                    clientFrame.sharedSectionBits >= MinSharedSectionSplitBits &&
                     TryGetCompressedSharedSection(clientFrame.sharedSectionIndex, frameTick,
                         clientFrame.sharedSectionBits, out var compressedShared))
                 {
@@ -2350,8 +2425,22 @@ namespace PurrNet.Prediction
                 }
                 else packer.PickleInto(rest);
 
-                SendFrameToRemote(player, frameTick, baselineTick, inputAck, fullFrame, hasInputMargin, inputMargin,
-                    hasInputSlack, inputSlackMs, (uint)frameBits, (uint)sharedStart, (uint)sharedBits,
+                var header = new ServerFrameHeader
+                {
+                    serverTick = frameTick,
+                    baselineTick = baselineTick,
+                    inputAck = inputAck,
+                    fullFrame = fullFrame,
+                    hasInputMargin = hasInputMargin,
+                    inputMargin = inputMargin,
+                    hasInputSlack = hasInputSlack,
+                    inputSlackMs = inputSlackMs,
+                    frameBits = (uint)frameBits,
+                    sharedStart = (uint)sharedStart,
+                    sharedBits = (uint)sharedBits
+                };
+
+                SendFrameToRemote(player, header,
                     new BitPackerWithLength(rest.ToByteData().length, rest),
                     new BitPackerWithLength(shared.ToByteData().length, shared));
             }
@@ -2575,17 +2664,133 @@ namespace PurrNet.Prediction
 
         readonly Queue<FrameDelta> _deltas = new ();
 
+        private const int MinSharedSectionSplitBits = 256;
+
+        internal struct ServerFrameHeader : IPackedSimple
+        {
+            public ulong serverTick;
+            public ulong baselineTick;
+            public ulong inputAck;
+            public bool fullFrame;
+            public bool hasInputMargin;
+            public int inputMargin;
+            public bool hasInputSlack;
+            public int inputSlackMs;
+            public uint frameBits;
+            public uint sharedStart;
+            public uint sharedBits;
+
+            private const byte FlagFullFrame = 1 << 0;
+            private const byte FlagConsecutiveBaseline = 1 << 1;
+            private const byte FlagHasInputAck = 1 << 2;
+            private const byte FlagHasInputMargin = 1 << 3;
+            private const byte FlagHasInputSlack = 1 << 4;
+            private const byte FlagHasShared = 1 << 5;
+            private const byte FlagHasBaseline = 1 << 6;
+
+            public void Serialize(BitPacker packer)
+            {
+                if (packer.isWriting)
+                {
+                    bool consecutiveBaseline = !fullFrame && serverTick > 0 && baselineTick == serverTick - 1;
+                    bool hasBaseline = !consecutiveBaseline && baselineTick != 0;
+                    bool hasAck = inputAck != 0;
+                    bool hasShared = sharedBits > 0;
+
+                    byte flags = 0;
+                    if (fullFrame) flags |= FlagFullFrame;
+                    if (consecutiveBaseline) flags |= FlagConsecutiveBaseline;
+                    if (hasAck) flags |= FlagHasInputAck;
+                    if (hasInputMargin) flags |= FlagHasInputMargin;
+                    if (hasInputSlack) flags |= FlagHasInputSlack;
+                    if (hasShared) flags |= FlagHasShared;
+                    if (hasBaseline) flags |= FlagHasBaseline;
+
+                    packer.WriteBits(flags, 7);
+                    Packer<PackedULong>.Write(packer, serverTick);
+
+                    if (hasBaseline)
+                    {
+                        if (serverTick >= baselineTick)
+                        {
+                            packer.WriteBit(true);
+                            Packer<PackedULong>.Write(packer, serverTick - baselineTick);
+                        }
+                        else
+                        {
+                            packer.WriteBit(false);
+                            Packer<PackedULong>.Write(packer, baselineTick);
+                        }
+                    }
+
+                    if (hasAck)
+                        Packer<PackedLong>.Write(packer, unchecked((long)(inputAck - serverTick)));
+                    if (hasInputMargin)
+                        Packer<PackedInt>.Write(packer, inputMargin);
+                    if (hasInputSlack)
+                        Packer<PackedInt>.Write(packer, inputSlackMs);
+
+                    Packer<PackedUInt>.Write(packer, frameBits);
+
+                    if (hasShared)
+                    {
+                        Packer<PackedUInt>.Write(packer, sharedStart);
+                        Packer<PackedUInt>.Write(packer, sharedBits);
+                    }
+                }
+                else
+                {
+                    byte flags = (byte)packer.ReadBits(7);
+                    fullFrame = (flags & FlagFullFrame) != 0;
+                    bool consecutiveBaseline = (flags & FlagConsecutiveBaseline) != 0;
+                    bool hasAck = (flags & FlagHasInputAck) != 0;
+                    hasInputMargin = (flags & FlagHasInputMargin) != 0;
+                    hasInputSlack = (flags & FlagHasInputSlack) != 0;
+                    bool hasShared = (flags & FlagHasShared) != 0;
+                    bool hasBaseline = (flags & FlagHasBaseline) != 0;
+
+                    serverTick = Packer<PackedULong>.Read(packer);
+
+                    if (consecutiveBaseline)
+                        baselineTick = serverTick - 1;
+                    else if (hasBaseline)
+                        baselineTick = packer.ReadBit()
+                            ? serverTick - Packer<PackedULong>.Read(packer)
+                            : Packer<PackedULong>.Read(packer);
+                    else
+                        baselineTick = 0;
+
+                    inputAck = hasAck
+                        ? unchecked(serverTick + (ulong)(long)Packer<PackedLong>.Read(packer))
+                        : 0;
+                    inputMargin = hasInputMargin ? (int)Packer<PackedInt>.Read(packer) : 0;
+                    inputSlackMs = hasInputSlack ? (int)Packer<PackedInt>.Read(packer) : 0;
+                    frameBits = Packer<PackedUInt>.Read(packer);
+
+                    if (hasShared)
+                    {
+                        sharedStart = Packer<PackedUInt>.Read(packer);
+                        sharedBits = Packer<PackedUInt>.Read(packer);
+                    }
+                    else
+                    {
+                        sharedStart = 0;
+                        sharedBits = 0;
+                    }
+                }
+            }
+        }
+
         // Every frame travels on one ordered reliable stream, so a delta can always use the frame before it.
         // Frames compress here rather than in the RPC layer: the state section that pass-through
         // receivers share is compressed once per tick, and only the rest of each frame per receiver.
         [TargetRpc(channel: Channel.ReliableOrdered)]
-        private void SendFrameToRemote([UsedImplicitly] PlayerID player, PackedULong serverTick, PackedULong baselineTick,
-            PackedULong inputAck, bool fullFrame, bool hasInputMargin, PackedInt inputMargin, bool hasInputSlack,
-            PackedInt inputSlackMs, PackedUInt frameBits, PackedUInt sharedStart, PackedUInt sharedBits,
+        private void SendFrameToRemote([UsedImplicitly] PlayerID player, ServerFrameHeader header,
             BitPackerWithLength rest, BitPackerWithLength shared)
         {
-            var delta = DecodeFrame(frameBits, sharedStart, sharedBits, rest, shared);
-            HandleFrameFromServer(serverTick, baselineTick, inputAck, fullFrame, hasInputMargin, inputMargin, hasInputSlack, inputSlackMs, delta);
+            var delta = DecodeFrame(header.frameBits, header.sharedStart, header.sharedBits, rest, shared);
+            HandleFrameFromServer(header.serverTick, header.baselineTick, header.inputAck, header.fullFrame,
+                header.hasInputMargin, header.inputMargin, header.hasInputSlack, header.inputSlackMs, delta);
         }
 
         private readonly BitPacker _emptyFramePart = new (0);
@@ -3499,6 +3704,7 @@ namespace PurrNet.Prediction
                 _systems[i].SetSoftCorrectionReplaySimulation(false);
                 _systems[i].SetSkipReplaySpawnInitialization(false);
             }
+            _softCorrectionReplaySimulatingCount = 0;
         }
 
         private void UpdateInterpolation(bool accumulateError)
@@ -3538,6 +3744,20 @@ namespace PurrNet.Prediction
 
         private void PrepareSimulationInputs(ulong tick, float delta)
         {
+            if (cachedIsServer)
+            {
+                _passRosterBuilt = false;
+                if (_systems.hasPrepareInput)
+                {
+                    for (var i = 0; i < _systemsCount; i++)
+                    {
+                        if (_systems.RunsExtra(i, PredictedIdentity.PrepareInputPhase))
+                            _systems[i].OnPrepareSimulationInputs(tick, delta);
+                    }
+                }
+                return;
+            }
+
             _passRosterBuilt = false;
             _passRosterCount = 0;
             _passRosterEpoch = SimulationSkipEpoch.value;
@@ -3553,7 +3773,8 @@ namespace PurrNet.Prediction
                 }
 
                 AddToPassRoster(i);
-                system.OnPrepareSimulationInputs(tick, delta);
+                if (_systems.RunsExtra(i, PredictedIdentity.PrepareInputPhase))
+                    system.OnPrepareSimulationInputs(tick, delta);
             }
             _passRosterBuilt = true;
         }
@@ -3584,18 +3805,25 @@ namespace PurrNet.Prediction
             if (!PassRosterHolds())
             {
                 for (var j = 0; j < _systemsCount; j++)
-                    _systems[j].RunGetLatestUnityState();
+                {
+                    if (_systems.RunsExtra(j, PredictedIdentity.GetUnityStatePhase))
+                        _systems[j].RunGetLatestUnityState();
+                }
                 return;
             }
 
             for (var k = 0; k < _passRosterCount; k++)
             {
                 int index = _passRoster[k];
-                _systems[index].RunGetLatestUnityState();
+                if (_systems.RunsExtra(index, PredictedIdentity.GetUnityStatePhase))
+                    _systems[index].RunGetLatestUnityState();
                 if (PassRosterHolds())
                     continue;
                 for (var j = index + 1; j < _systemsCount; j++)
-                    _systems[j].RunGetLatestUnityState();
+                {
+                    if (_systems.RunsExtra(j, PredictedIdentity.GetUnityStatePhase))
+                        _systems[j].RunGetLatestUnityState();
+                }
                 return;
             }
         }
@@ -3627,7 +3855,10 @@ namespace PurrNet.Prediction
                 if (isVerifiedAndReplaying && !cachedIsServer)
                     ApplyVerifiedInputs(verifiedTick);
 
-                if (saveMode is HistorySaveMode.Full or HistorySaveMode.VerifiedFrame || isReplaying)
+                bool needsSaveLoop = saveMode == HistorySaveMode.Full ||
+                                     ((saveMode == HistorySaveMode.VerifiedFrame || isReplaying) &&
+                                      (_systems.hasDeterministic || _softCorrectionReplaySimulatingCount > 0));
+                if (needsSaveLoop)
                 {
                     using (SaveHistoryMarker.Auto())
                     {
@@ -3705,13 +3936,13 @@ namespace PurrNet.Prediction
                 {
                     if (isVerifiedAndReplaying)
                         TracePhysicsEvents("dispatch", verifiedTick);
-                    using (SaveHistoryMarker.Auto())
+                    var eventHandlers = _systems.eventHandlers;
+                    if (eventHandlers.Count > 0)
                     {
-                        for (var i = 0; i < _systemsCount; i++)
+                        using (SaveHistoryMarker.Auto())
                         {
-                            var system = _systems[i];
-                            if (system.isEventHandler)
-                                system.RunSaveState(verifiedTick);
+                            for (var i = 0; i < eventHandlers.Count; i++)
+                                eventHandlers[i].RunSaveState(verifiedTick);
                         }
                     }
                 }
@@ -3810,15 +4041,15 @@ namespace PurrNet.Prediction
         readonly Dictionary<PlayerID, InputQueue> _clientTicks = new (PredictionIdComparers.Players);
 
         [ServerRpc(requireOwnership: false, channel: Channel.Unreliable, mtuExceeded: MTUBehaviour.Fragment, immediate: true)]
-        private void SendInputToServerFragmented(ulong firstTick, uint tickCount, ulong frameAck, BitPacker payload, RPCInfo info = default)
+        private void SendInputToServerFragmented(PackedULong firstTick, byte tickCount, PackedLong frameAckDelta, BitPacker payload, RPCInfo info = default)
         {
-            ReceivedInput(firstTick, tickCount, frameAck, payload, info);
+            ReceivedInput(firstTick, tickCount, unchecked(firstTick.value + (ulong)frameAckDelta.value), payload, info);
         }
 
         [ServerRpc(requireOwnership: false, channel: Channel.Unreliable, immediate: true)]
-        private void SendInputToServer(ulong firstTick, uint tickCount, ulong frameAck, BitPacker payload, RPCInfo info = default)
+        private void SendInputToServer(PackedULong firstTick, byte tickCount, PackedLong frameAckDelta, BitPacker payload, RPCInfo info = default)
         {
-            ReceivedInput(firstTick, tickCount, frameAck, payload, info);
+            ReceivedInput(firstTick, tickCount, unchecked(firstTick.value + (ulong)frameAckDelta.value), payload, info);
         }
 
         private ulong _lastWrittenFrameTick;
@@ -3844,7 +4075,7 @@ namespace PurrNet.Prediction
         }
 
         [ServerRpc(requireOwnership: false)]
-        private void SendNetworkMirrorAck(ulong frameAck, RPCInfo info = default)
+        private void SendNetworkMirrorAck(PackedULong frameAck, RPCInfo info = default)
         {
             if (!_clientTicks.TryGetValue(info.sender, out var ticks))
                 return;
@@ -3920,6 +4151,7 @@ namespace PurrNet.Prediction
                 curSpans.Clear();
 
                 uint startIndex = 0;
+                uint rawViewOffset = 0;
                 uint relayOffset = 0;
                 if (ticks.hasExpandedTail && ticks.expandedTailTick >= firstTick &&
                     ticks.expandedTailTick < firstNeededTick)
@@ -3927,11 +4159,10 @@ namespace PurrNet.Prediction
                     startIndex = checked((uint)(ticks.expandedTailTick - firstTick + 1));
                     for (uint i = 0; i < startIndex; i++)
                     {
-                        payload.ReadBits(ViewOffsetBits);
-                        ReadRelayOffset(payload, ref relayOffset, i == 0);
+                        ReadViewOffset(payload, ref rawViewOffset);
+                        ReadRelayOffset(payload, ref relayOffset);
                         PackedUInt skippedBits = default;
                         Packer<PackedUInt>.Read(payload, ref skippedBits);
-                        Packer<PackedUInt>.Read(payload);
                         payload.SkipBits(checked((int)skippedBits.value));
                     }
                     prevExpanded.WriteBitsWithoutConsumingIt(ticks.expandedTail, ticks.expandedTail.positionInBits);
@@ -3941,12 +4172,10 @@ namespace PurrNet.Prediction
                 for (uint i = startIndex; i < tickCount; i++)
                 {
                     uint viewOffset = ClampViewOffset(
-                        (uint)payload.ReadBits(ViewOffsetBits), maxLagCompensationTicks);
-                    ReadRelayOffset(payload, ref relayOffset, i == 0);
+                        ReadViewOffset(payload, ref rawViewOffset), maxLagCompensationTicks);
+                    ReadRelayOffset(payload, ref relayOffset);
                     PackedUInt blockBits = default;
                     Packer<PackedUInt>.Read(payload, ref blockBits);
-                    PackedUInt count = default;
-                    Packer<PackedUInt>.Read(payload, ref count);
 
                     ulong tick = firstTick + i;
                     int blockStart = payload.positionInBits;
@@ -3955,10 +4184,20 @@ namespace PurrNet.Prediction
                     curSpans.Clear();
                     bool indexedPrevious = false;
 
-                    bool keptRoster = i > 0 && count.value > 0 && Packer<bool>.Read(payload);
-                    if (keptRoster && !ExpandUploadPatches(payload, blockStart + (int)blockBits.value, count.value,
-                            prevExpanded, prevSpans, curExpanded, curSpans))
-                        return;
+                    bool keptRoster = i > 0 && Packer<bool>.Read(payload);
+                    PackedUInt count;
+                    if (keptRoster)
+                    {
+                        count = (uint)prevSpans.Count;
+                        if (count.value > 0 && !ExpandUploadPatches(payload, blockStart + (int)blockBits.value, count.value,
+                                prevExpanded, prevSpans, curExpanded, curSpans))
+                            return;
+                    }
+                    else
+                    {
+                        count = default;
+                        Packer<PackedUInt>.Read(payload, ref count);
+                    }
 
                     for (uint e = 0; !keptRoster && e < count.value; e++)
                     {
@@ -4321,7 +4560,10 @@ namespace PurrNet.Prediction
             {
                 var dt = Time.unscaledDeltaTime;
                 for (var i = 0; i < _systemsCount; i++)
-                    _systems[i].RunLateUpdateView(dt);
+                {
+                    if (_systems.RunsExtra(i, PredictedIdentity.LateUpdateViewPhase))
+                        _systems[i].RunLateUpdateView(dt);
+                }
             }
             catch (Exception e)
             {
@@ -4332,6 +4574,10 @@ namespace PurrNet.Prediction
                 lateUpdateViewMarker.Dispose();
             }
         }
+
+        private PredictedPrefabs _prefabLookupSource;
+        private int _prefabLookupCount;
+        private Dictionary<GameObject, int> _prefabLookup;
 
         public bool TryGetPrefab(int pid, out GameObject prefab)
         {
@@ -4355,10 +4601,42 @@ namespace PurrNet.Prediction
             }
 
             var prefabs = _predictedPrefabs.prefabs;
+            if (!prefab)
+            {
+                for (id = 0; id < prefabs.Count; id++)
+                {
+                    if (prefabs[id].prefab == prefab)
+                        return true;
+                }
+                id = -1;
+                return false;
+            }
+
+            if (_prefabLookup == null || !ReferenceEquals(_prefabLookupSource, _predictedPrefabs) ||
+                _prefabLookupCount != prefabs.Count)
+            {
+                _prefabLookup ??= new Dictionary<GameObject, int>(prefabs.Count);
+                _prefabLookup.Clear();
+                for (int i = 0; i < prefabs.Count; i++)
+                {
+                    var p = prefabs[i].prefab;
+                    if (p && !_prefabLookup.ContainsKey(p))
+                        _prefabLookup[p] = i;
+                }
+                _prefabLookupSource = _predictedPrefabs;
+                _prefabLookupCount = prefabs.Count;
+            }
+
+            if (_prefabLookup.TryGetValue(prefab, out id) && id < prefabs.Count && prefabs[id].prefab == prefab)
+                return true;
+
             for (id = 0; id < prefabs.Count; id++)
             {
                 if (prefabs[id].prefab == prefab)
+                {
+                    _prefabLookup[prefab] = id;
                     return true;
+                }
             }
 
             id = -1;

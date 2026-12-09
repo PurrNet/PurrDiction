@@ -413,12 +413,39 @@ namespace PurrNet.Prediction
 
         public override void UpdateRollbackInterpolationState(float delta, bool accumulateError)
         {
-            var copy = fullPredictedState.DeepCopy();
-            ModifyRollbackViewState(ref copy.state, delta, accumulateError);
-
             // One liveness check serves both reads of the manager.
             var manager = predictionManager;
             bool managerAlive = manager;
+            bool modifiesRollback = (viewHooks & ViewHookModifyRollback) != 0;
+
+            if (!modifiesRollback)
+            {
+                if (managerAlive && PresentsRelayedView(manager))
+                {
+                    if (!manager.TryStampRelayedView(ref _relayViewVerifiedTick, out var stamp))
+                        return;
+                    StoreRelayedViewLatch(stamp, fullPredictedState.DeepCopy());
+                    return;
+                }
+
+                bool refreshOnlyFast = managerAlive && manager.refreshViewLatchOnly;
+                if (!PredictionManager.ShouldReplaceViewLatch(refreshOnlyFast, _hasViewState || _viewAwaitsReplaySample))
+                    return;
+
+                if (_viewOnRelayTimeline)
+                    LeaveRelayedView();
+
+                if (_hasViewState)
+                    _viewState.Dispose();
+                _viewState = fullPredictedState.DeepCopy();
+                _hasViewState = true;
+                _viewStateTick = managerAlive ? manager.localTick : 0;
+                _viewAwaitsReplaySample = false;
+                return;
+            }
+
+            var copy = fullPredictedState.DeepCopy();
+            ModifyRollbackViewState(ref copy.state, delta, accumulateError);
 
             if (managerAlive && PresentsRelayedView(manager))
             {
@@ -452,6 +479,11 @@ namespace PurrNet.Prediction
                 return;
             }
 
+            StoreRelayedViewLatch(stamp, copy);
+        }
+
+        private void StoreRelayedViewLatch(ulong stamp, FULL_STATE<STATE> copy)
+        {
             // Stamped with its server tick; presented at PredictionManager.relayViewTick. Every new
             // verified state is its own sample, so a pending one for another tick goes to the
             // buffer rather than being replaced.
@@ -531,8 +563,17 @@ namespace PurrNet.Prediction
 
         internal STATE DecodeFirstStateBaseline() => GetFirstStateBaseline();
 
+        internal void DecodeFirstStateValue(BitPacker packer, in STATE baseline, ref STATE state)
+            => ReadFirstStateValue(packer, in baseline, ref state);
+
         internal void DecodeDeltaState(BitPacker packer, in STATE baseline, ref STATE state)
             => ReadDeltaState(packer, in baseline, ref state);
+
+        internal virtual void WriteFirstStateValue(BitPacker packer, in STATE baseline, in STATE current)
+            => DeltaPacker<STATE>.Write(packer, baseline, current);
+
+        internal virtual void ReadFirstStateValue(BitPacker packer, in STATE baseline, ref STATE state)
+            => DeltaPacker<STATE>.Read(packer, baseline, ref state);
 
         protected virtual void Simulate(ref STATE state, float delta) {}
 
@@ -573,7 +614,7 @@ namespace PurrNet.Prediction
 
             var baseline = GetFirstStateBaseline();
             DeltaPacker<PredictedIdentityState>.Write(packer, default, fullPredictedState.prediction);
-            DeltaPacker<STATE>.Write(packer, baseline, fullPredictedState.state);
+            WriteFirstStateValue(packer, in baseline, in fullPredictedState.state);
             if (!StateLifetime.IsUnset(ref baseline))
                 baseline.Dispose();
         }
@@ -709,7 +750,7 @@ namespace PurrNet.Prediction
 
             var baseline = GetFirstStateBaseline();
             DeltaPacker<PredictedIdentityState>.Read(packer, default, ref prediction);
-            DeltaPacker<STATE>.Read(packer, baseline, ref state);
+            ReadFirstStateValue(packer, in baseline, ref state);
 
             FULL_STATE<STATE> newState = new FULL_STATE<STATE>
             {
@@ -754,8 +795,16 @@ namespace PurrNet.Prediction
                         ref baseline, ref fullPredictedState))
                 {
                     Packer<bool>.Write(packer, true);
-                    IdentityMetadataDelta.Write(packer, baseline.prediction, fullPredictedState.prediction);
-                    WriteDeltaState(packer, in baseline.state, in fullPredictedState.state);
+                    bool metaChanged = IdentityMetadataDelta.Write(packer, baseline.prediction, fullPredictedState.prediction);
+                    bool stateChanged = WriteDeltaStateAndCheckChanged(packer, in baseline.state, in fullPredictedState.state);
+                    if (!metaChanged && !stateChanged && baselineTick > 0)
+                    {
+                        packer.SetBitPosition(pos);
+                        Packer<bool>.Write(packer, false);
+                        if (TickBandwidthProfiler.collecting)
+                            TickBandwidthProfiler.OnWroteState(myType, packer.positionInBits - pos, this);
+                        return false;
+                    }
                     _stateDeltaCache.Store(predictionManager.localTick, baselineTick, pos, packer,
                         baseline, fullPredictedState);
                 }
@@ -763,12 +812,26 @@ namespace PurrNet.Prediction
             else
             {
                 Packer<bool>.Write(packer, true);
-                IdentityMetadataDelta.Write(packer, baseline.prediction, fullPredictedState.prediction);
-                WriteDeltaState(packer, in baseline.state, in fullPredictedState.state);
+                bool metaChanged = IdentityMetadataDelta.Write(packer, baseline.prediction, fullPredictedState.prediction);
+                bool stateChanged = WriteDeltaStateAndCheckChanged(packer, in baseline.state, in fullPredictedState.state);
+                if (!metaChanged && !stateChanged && baselineTick > 0)
+                {
+                    packer.SetBitPosition(pos);
+                    Packer<bool>.Write(packer, false);
+                    if (TickBandwidthProfiler.collecting)
+                        TickBandwidthProfiler.OnWroteState(myType, packer.positionInBits - pos, this);
+                    return false;
+                }
             }
 
             if (TickBandwidthProfiler.collecting)
                 TickBandwidthProfiler.OnWroteState(myType, packer.positionInBits - pos, this);
+            return true;
+        }
+
+        internal virtual bool WriteDeltaStateAndCheckChanged(BitPacker packer, in STATE baseline, in STATE current)
+        {
+            WriteDeltaState(packer, in baseline, in current);
             return true;
         }
 
@@ -996,10 +1059,12 @@ namespace PurrNet.Prediction
 
         private bool KeepsOnlyVerifiedHistory => !isEventHandler && predictionManager is { cachedIsServer: true };
 
+        internal virtual bool NeedsVerifiedStateInViewHooks => true;
+
         internal override void LateUpdateView(float deltaTime)
         {
             if ((viewHooks & ViewHookLate) != 0)
-                LateUpdateView(viewState, verifiedState);
+                LateUpdateView(viewState, NeedsVerifiedStateInViewHooks ? verifiedState : null);
         }
 
         internal override void UpdateView(float deltaTime)
@@ -1024,12 +1089,12 @@ namespace PurrNet.Prediction
             if (_firstViewUpdate)
             {
                 if ((hooks & ViewHookStart) != 0)
-                    ViewStart(viewState, verifiedState);
+                    ViewStart(viewState, NeedsVerifiedStateInViewHooks ? verifiedState : null);
                 _firstViewUpdate = false;
             }
 
             if ((hooks & ViewHookUpdate) != 0)
-                UpdateView(viewState, verifiedState);
+                UpdateView(viewState, NeedsVerifiedStateInViewHooks ? verifiedState : null);
         }
 
         // The view hooks below are the only per-frame readers of verifiedState, a history lookup.
@@ -1040,6 +1105,7 @@ namespace PurrNet.Prediction
         private const int ViewHookStart = 8;
         // Not a view hook: the type replaces OnOwnerAssigned, resolved with them once per type.
         private const int OwnerHookCustom = 16;
+        private const int ViewHookModifyRollback = 32;
         private static readonly Dictionary<Type, int> s_viewHooks = new ();
 
         private int viewHooks => _viewHooks != 0 ? _viewHooks : _viewHooks = ResolveViewHooks(GetType());
@@ -1061,6 +1127,10 @@ namespace PurrNet.Prediction
                 null, new[] { typeof(PlayerID?) }, null);
             if (ownerHook == null || ownerHook.DeclaringType != typeof(PredictedIdentity<STATE>))
                 hooks |= OwnerHookCustom;
+            var modifyRollback = type.GetMethod(nameof(ModifyRollbackViewState), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null, new[] { typeof(STATE).MakeByRefType(), typeof(float), typeof(bool) }, null);
+            if (modifyRollback == null || modifyRollback.DeclaringType != typeof(PredictedIdentity<STATE>))
+                hooks |= ViewHookModifyRollback;
             s_viewHooks[type] = hooks;
             return hooks;
         }

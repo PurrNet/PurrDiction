@@ -27,11 +27,11 @@ namespace PurrNet.Prediction
 
         private ulong _nextDesyncReportTick;
 
-        readonly Dictionary<PlayerID, HashSet<PredictedComponentID>> _pendingDesyncHeals = new ();
-        readonly Dictionary<PlayerID, HashSet<PredictedComponentID>> _preparedDesyncHeals = new ();
-        readonly Dictionary<PlayerID, Dictionary<PredictedComponentID, ulong>> _desyncHealServedTick = new ();
-        readonly Dictionary<PlayerID, ulong> _desyncResyncServedTick = new ();
-        readonly Dictionary<PlayerID, ulong> _desyncNoticeCooldownTick = new ();
+        readonly Dictionary<PlayerID, HashSet<PredictedComponentID>> _pendingDesyncHeals = new (PredictionIdComparers.Players);
+        readonly Dictionary<PlayerID, HashSet<PredictedComponentID>> _preparedDesyncHeals = new (PredictionIdComparers.Players);
+        readonly Dictionary<PlayerID, Dictionary<PredictedComponentID, ulong>> _desyncHealServedTick = new (PredictionIdComparers.Players);
+        readonly Dictionary<PlayerID, ulong> _desyncResyncServedTick = new (PredictionIdComparers.Players);
+        readonly Dictionary<PlayerID, ulong> _desyncNoticeCooldownTick = new (PredictionIdComparers.Players);
 
         private ulong desyncCheckIntervalTicks
         {
@@ -44,7 +44,7 @@ namespace PurrNet.Prediction
 
         private void MaybeSendDesyncReport(ulong settledTick)
         {
-            if (isServer || settledTick < _nextDesyncReportTick)
+            if (isServer || !_systems.hasDeterministic || settledTick < _nextDesyncReportTick)
                 return;
 
             _nextDesyncReportTick = settledTick + desyncCheckIntervalTicks;
@@ -74,7 +74,7 @@ namespace PurrNet.Prediction
         }
 
         [ServerRpc(requireOwnership: false, channel: Channel.Unreliable, immediate: true)]
-        private void SendDesyncReportToServer(ulong tick, uint count, BitPacker payload, RPCInfo info = default)
+        private void SendDesyncReportToServer(PackedULong tick, PackedUInt count, BitPacker payload, RPCInfo info = default)
         {
             using (payload)
             {
@@ -151,7 +151,7 @@ namespace PurrNet.Prediction
         }
 
         [TargetRpc]
-        private void NotifyDesyncToClient([UsedImplicitly] PlayerID player, PredictedComponentID id, ulong tick, byte policy)
+        private void NotifyDesyncToClient([UsedImplicitly] PlayerID player, PredictedComponentID id, PackedULong tick, byte policy)
         {
             _instanceMap.TryGetValue(id, out var system);
 

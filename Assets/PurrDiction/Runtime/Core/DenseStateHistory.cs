@@ -548,7 +548,8 @@ namespace PurrNet.Prediction
         // Removes at most maximumEntries, oldest first, and returns how many it removed.
         internal int PruneBeforeBaseline(int slot, ulong baselineTick, int maximumEntries = int.MaxValue)
         {
-            if (_slots[slot].entries <= 1 || maximumEntries <= 0 || OldestTick(slot) >= baselineTick)
+            ref var state = ref _slots[slot];
+            if (state.entries <= 1 || maximumEntries <= 0 || state.first >= baselineTick)
                 return 0;
             int before = CountBefore(slot, baselineTick);
             // The newest entry before the baseline stays unless the baseline itself is an entry.
@@ -640,16 +641,28 @@ namespace PurrNet.Prediction
             var values = new T[rows * stride];
             var written = new bool[rows * stride];
             int mask = rows - 1;
-            for (int slot = 0; slot < _stride && slot < stride; slot++)
+            if (rows == _rows)
             {
-                if (!_slots[slot].any)
-                    continue;
-                for (ulong tick = _slots[slot].first; tick <= _slots[slot].last; tick++)
+                int copyLen = Math.Min(_stride, stride);
+                for (int row = 0; row < rows; row++)
                 {
-                    int target = ((int)tick & mask) * stride + slot;
-                    int source = Index(tick, slot);
-                    values[target] = _values[source];
-                    written[target] = _written[source];
+                    Array.Copy(_values, row * _stride, values, row * stride, copyLen);
+                    Array.Copy(_written, row * _stride, written, row * stride, copyLen);
+                }
+            }
+            else
+            {
+                for (int slot = 0; slot < _stride && slot < stride; slot++)
+                {
+                    if (!_slots[slot].any)
+                        continue;
+                    for (ulong tick = _slots[slot].first; tick <= _slots[slot].last; tick++)
+                    {
+                        int target = ((int)tick & mask) * stride + slot;
+                        int source = Index(tick, slot);
+                        values[target] = _values[source];
+                        written[target] = _written[source];
+                    }
                 }
             }
             _values = values;

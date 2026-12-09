@@ -988,7 +988,8 @@ namespace PurrNet.Prediction.Tests.Editor
                     Packer<PredictedObjectID>.Read(reader);
                 int start = reader.positionInBits;
                 Assert.That(Packer<bool>.Read(reader), Is.True);
-                AddressedPredictionRecords.ReadOne(null, reader);
+                if (Packer<bool>.Read(reader))
+                    AddressedPredictionRecords.ReadOne(null, reader);
                 int after = reader.positionInBits;
                 Invoke(client, "ReadInputHistory", reader, packet.tick, packet.baseline, end);
                 Invoke(client, "ClearVerifiedInputTranscript");
@@ -1012,7 +1013,8 @@ namespace PurrNet.Prediction.Tests.Editor
                 for (uint i = 0; i < deletes; i++)
                     Packer<PredictedObjectID>.Read(reader);
                 Assert.That(Packer<bool>.Read(reader), Is.True);
-                AddressedPredictionRecords.ReadOne(null, reader);
+                if (Packer<bool>.Read(reader))
+                    AddressedPredictionRecords.ReadOne(null, reader);
                 Invoke(client, "ReadInputHistory", reader, packet.tick, packet.baseline, end);
                 Invoke(client, "ClearVerifiedInputTranscript");
                 Assert.That(Packer<bool>.Read(reader), Is.True);

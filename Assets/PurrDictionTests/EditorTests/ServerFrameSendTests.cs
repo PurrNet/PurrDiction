@@ -298,22 +298,23 @@ namespace PurrNet.Prediction.Tests.Editor
                 using var decoded = BitPackerPool.Get();
                 decoded.WriteBitDataWithoutConsumingIt(new BitData(arguments));
                 decoded.ResetPositionAndMode(true);
+                var header = Packer<PredictionManager.ServerFrameHeader>.Read(decoded);
                 var frame = new SubmittedFrame
                 {
                     channel = signature.channel,
                     immediate = signature.immediate,
-                    tick = Packer<PackedULong>.Read(decoded),
-                    baseline = Packer<PackedULong>.Read(decoded),
-                    inputAck = Packer<PackedULong>.Read(decoded),
-                    full = Packer<bool>.Read(decoded),
-                    hasInputMargin = Packer<bool>.Read(decoded),
-                    inputMargin = Packer<PackedInt>.Read(decoded),
-                    hasInputSlack = Packer<bool>.Read(decoded),
-                    inputSlackMs = Packer<PackedInt>.Read(decoded)
+                    tick = header.serverTick,
+                    baseline = header.baselineTick,
+                    inputAck = header.inputAck,
+                    full = header.fullFrame,
+                    hasInputMargin = header.hasInputMargin,
+                    inputMargin = header.inputMargin,
+                    hasInputSlack = header.hasInputSlack,
+                    inputSlackMs = header.inputSlackMs
                 };
-                uint frameBits = Packer<PackedUInt>.Read(decoded);
-                uint sharedStart = Packer<PackedUInt>.Read(decoded);
-                uint sharedBits = Packer<PackedUInt>.Read(decoded);
+                uint frameBits = header.frameBits;
+                uint sharedStart = header.sharedStart;
+                uint sharedBits = header.sharedBits;
                 var rest = Packer<BitPackerWithLength>.Read(decoded);
                 var shared = Packer<BitPackerWithLength>.Read(decoded);
                 using var payload = PredictionManager.DecodeFrame(frameBits, sharedStart, sharedBits, rest, shared);

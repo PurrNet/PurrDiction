@@ -41,7 +41,7 @@ namespace PurrNet.Prediction
             for (int i = 0; i < _count; i++)
             {
                 ref var entry = ref _entries[i];
-                if (entry.baselineTick != baselineTick || entry.origin != destination.positionInBits ||
+                if (entry.baselineTick != baselineTick || (entry.origin & 7) != (destination.positionInBits & 7) ||
                     !Packer.AreEqualRef(ref entry.current, ref current) ||
                     !Packer.AreEqualRef(ref entry.baseline, ref baseline))
                     continue;

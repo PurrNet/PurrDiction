@@ -19,9 +19,9 @@ namespace PurrNet.Prediction
     internal sealed class PlayerVisibilityTimeline
     {
         readonly bool _defaultVisible;
-        readonly HashSet<PredictedObjectID> _currentExceptions = new ();
-        readonly Dictionary<PredictedObjectID, List<PredictionVisibilityTransition>> _transitions = new ();
-        readonly HashSet<PredictedObjectID> _pruneCandidates = new ();
+        readonly HashSet<PredictedObjectID> _currentExceptions = new (PredictionIdComparers.Objects);
+        readonly Dictionary<PredictedObjectID, List<PredictionVisibilityTransition>> _transitions = new (PredictionIdComparers.Objects);
+        readonly HashSet<PredictedObjectID> _pruneCandidates = new (PredictionIdComparers.Objects);
         readonly List<PredictedObjectID> _removedScratch = new ();
 
         ulong _lastPrunedTick;

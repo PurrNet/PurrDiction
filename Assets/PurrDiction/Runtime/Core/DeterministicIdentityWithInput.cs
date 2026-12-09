@@ -180,6 +180,31 @@ namespace PurrNet.Prediction
         /// </summary>
         protected virtual void ModifyExtrapolatedInput(ref INPUT input) { }
 
+        private static readonly System.Collections.Generic.Dictionary<System.Type, bool> s_sanitizers = new ();
+        private int _sanitizerState;
+
+        private bool sanitizesInput
+        {
+            get
+            {
+                if (_sanitizerState == 0)
+                    _sanitizerState = ResolveSanitizer(GetType()) ? 1 : -1;
+                return _sanitizerState > 0;
+            }
+        }
+
+        private static bool ResolveSanitizer(System.Type type)
+        {
+            if (s_sanitizers.TryGetValue(type, out bool sanitizes))
+                return sanitizes;
+            var method = type.GetMethod(nameof(SanitizeInput),
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
+                null, new[] { typeof(INPUT).MakeByRefType() }, null);
+            sanitizes = method == null || method.DeclaringType != typeof(DeterministicIdentity<INPUT, STATE>);
+            s_sanitizers[type] = sanitizes;
+            return sanitizes;
+        }
+
         internal override void PrepareInput(bool isServer, bool isLocal, ulong tick, bool extrapolate)
         {
             if (isLocal)
@@ -195,7 +220,8 @@ namespace PurrNet.Prediction
             }
             else if (isServer)
             {
-                ConsumeUploadedInputBits(tick, _queuedInput != null);
+                ConsumeUploadedInputBits(tick, _queuedInput != null,
+                    _queuedInput != null && !sanitizesInput);
                 if (_queuedInput == null)
                 {
                     _inputHistory.Write(tick, GetMissingServerInput(extrapolate));

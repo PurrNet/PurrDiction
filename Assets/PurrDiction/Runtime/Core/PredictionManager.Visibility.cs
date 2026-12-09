@@ -17,15 +17,15 @@ namespace PurrNet.Prediction
         static readonly ProfilerMarker BuildVisibilityHierarchyProjectionMarker =
             new("PredictionManager.BuildVisibilityHierarchyProjection");
 
-        readonly Dictionary<PlayerID, PlayerVisibilityTimeline> _playerVisibility = new ();
-        readonly Dictionary<PlayerID, HashSet<PredictedObjectID>> _hiddenVisibility = new ();
-        readonly Dictionary<PlayerID, Dictionary<PredictedObjectID, int>> _visibilityAcquisitions = new ();
-        readonly Dictionary<PlayerID, HashSet<PredictedObjectID>> _dirtyVisibility = new ();
-        readonly Dictionary<PlayerID, Dictionary<PredictedObjectID, ulong>> _hiddenVisibilityAckCandidates = new ();
-        readonly Dictionary<PlayerID, HashSet<PredictedObjectID>> _retiredVisibilityRoots = new ();
-        readonly Dictionary<ulong, VisibilityAcquisition> _visibilityAcquisitionTokens = new ();
+        readonly Dictionary<PlayerID, PlayerVisibilityTimeline> _playerVisibility = new (PredictionIdComparers.Players);
+        readonly Dictionary<PlayerID, HashSet<PredictedObjectID>> _hiddenVisibility = new (PredictionIdComparers.Players);
+        readonly Dictionary<PlayerID, Dictionary<PredictedObjectID, int>> _visibilityAcquisitions = new (PredictionIdComparers.Players);
+        readonly Dictionary<PlayerID, HashSet<PredictedObjectID>> _dirtyVisibility = new (PredictionIdComparers.Players);
+        readonly Dictionary<PlayerID, Dictionary<PredictedObjectID, ulong>> _hiddenVisibilityAckCandidates = new (PredictionIdComparers.Players);
+        readonly Dictionary<PlayerID, HashSet<PredictedObjectID>> _retiredVisibilityRoots = new (PredictionIdComparers.Players);
+        readonly Dictionary<ulong, VisibilityAcquisition> _visibilityAcquisitionTokens = new (PredictionIdComparers.Ticks);
         readonly List<ulong> _visibilityTokenScratch = new ();
-        readonly HashSet<PlayerID> _visibilityDependencyRebuild = new ();
+        readonly HashSet<PlayerID> _visibilityDependencyRebuild = new (PredictionIdComparers.Players);
         readonly HashSet<PredictedObjectID> _desiredVisibilityScratch = new (PredictionIdComparers.Objects);
         readonly HashSet<PredictedObjectID> _hiddenDependencyScratch = new (PredictionIdComparers.Objects);
         readonly HashSet<PredictedObjectID> _spawnedRootScratch = new (PredictionIdComparers.Objects);
@@ -46,7 +46,7 @@ namespace PurrNet.Prediction
             objectId = ResolveVisibilityRoot(objectId);
             if (!_hiddenVisibility.TryGetValue(player, out var hidden))
             {
-                hidden = new HashSet<PredictedObjectID>();
+                hidden = new HashSet<PredictedObjectID>(PredictionIdComparers.Objects);
                 _hiddenVisibility.Add(player, hidden);
             }
 
@@ -755,7 +755,7 @@ namespace PurrNet.Prediction
                 return false;
 
             var rootId = ResolveVisibilityRoot(system);
-            return !timeline.HasContinuousVisibilityFrom(rootId, baselineTick) ||
+            return (!timeline.isPassThrough && !timeline.HasContinuousVisibilityFrom(rootId, baselineTick)) ||
                    !hasHierarchyBaseline ||
                    !baselineRoots.Contains(rootId) ||
                    !baselinePieces.Contains(system.id.objectId);
@@ -770,7 +770,7 @@ namespace PurrNet.Prediction
             public DisposableList<InstanceDetails> sourcePieces;
         }
 
-        readonly Dictionary<ulong, HierarchyBaselineScratch> _hierarchyBaselineScratchByTick = new();
+        readonly Dictionary<ulong, HierarchyBaselineScratch> _hierarchyBaselineScratchByTick = new(PredictionIdComparers.Ticks);
         readonly List<HierarchyBaselineScratch> _hierarchyBaselineScratchPool = new();
         ulong _hierarchyBaselineCacheTick = ulong.MaxValue;
 
@@ -846,6 +846,15 @@ namespace PurrNet.Prediction
                 return;
 
             hierarchy.RefreshVerifiedFromLive(tick);
+
+            if (!fullFrame && timeline.isPassThrough && baselineTick > 0 &&
+                hierarchy.verifiedStateHistory.MostRecentTick <= baselineTick &&
+                hierarchy.RunCanOmitUnchangedState(baselineTick))
+            {
+                Packer<bool>.Write(destination, false);
+                return;
+            }
+
             if (!hierarchy.TryGetVerifiedState(
                     tick,
                     out _,
@@ -865,13 +874,18 @@ namespace PurrNet.Prediction
                         out var directBaselinePrediction,
                         out PredictedHierarchyState directBaselineGlobal))
                 {
-                    hierarchy.RunWriteVisibilityState(
+                    bool changed = hierarchy.RunWriteVisibilityState(
                         player,
                         payload,
                         baselineTick,
                         directBaselinePrediction,
                         directBaselineGlobal,
                         currentGlobal);
+                    if (!changed && baselineTick > 0 && hierarchy.RunCanOmitUnchangedState(baselineTick))
+                    {
+                        Packer<bool>.Write(destination, false);
+                        return;
+                    }
                 }
                 else
                 {
@@ -882,6 +896,8 @@ namespace PurrNet.Prediction
                         currentGlobal);
                 }
 
+                if (!fullFrame)
+                    Packer<bool>.Write(destination, true);
                 AddressedPredictionRecords.WriteRecord(
                     destination,
                     hierarchy.id,
@@ -917,13 +933,18 @@ namespace PurrNet.Prediction
                             timeline,
                             baselineTick);
                     }
-                    hierarchy.RunWriteVisibilityState(
+                    bool changed = hierarchy.RunWriteVisibilityState(
                         player,
                         payload,
                         baselineTick,
                         baselinePrediction,
                         baselineProjection,
                         currentProjection);
+                    if (!changed && baselineTick > 0 && hierarchy.RunCanOmitUnchangedState(baselineTick))
+                    {
+                        Packer<bool>.Write(destination, false);
+                        return;
+                    }
                 }
                 else
                 {
@@ -931,6 +952,8 @@ namespace PurrNet.Prediction
                     hierarchy.RunWriteFirstVisibilityState(tick, payload, currentProjection);
                 }
 
+                if (!fullFrame)
+                    Packer<bool>.Write(destination, true);
                 AddressedPredictionRecords.WriteRecord(
                     destination,
                     hierarchy.id,
@@ -1181,15 +1204,32 @@ namespace PurrNet.Prediction
 
             var baselineScratch = GetHierarchyBaselineScratch(baselineTick);
 
-            for (var i = 0; i < _systemsCount; i++)
+            if (eventHandlers)
             {
-                var system = _systems[i];
-                if (system == hierarchy || system.isEventHandler != eventHandlers)
-                    continue;
-                if (!IsSystemVisible(timeline, system))
-                    continue;
+                var handlers = _systems.eventHandlers;
+                for (var i = 0; i < handlers.Count; i++)
+                {
+                    var system = handlers[i];
+                    if (ReferenceEquals(system, hierarchy))
+                        continue;
+                    if (!IsSystemVisible(timeline, system))
+                        continue;
 
-                _addressedSystemScratch.Add(system);
+                    _addressedSystemScratch.Add(system);
+                }
+            }
+            else
+            {
+                for (var i = 0; i < _systemsCount; i++)
+                {
+                    var system = _systems[i];
+                    if (ReferenceEquals(system, hierarchy) || system.isEventHandler)
+                        continue;
+                    if (!IsSystemVisible(timeline, system))
+                        continue;
+
+                    _addressedSystemScratch.Add(system);
+                }
             }
 
             bool allowOmission = !fullFrame && baselineTick > 0;
@@ -1197,19 +1237,19 @@ namespace PurrNet.Prediction
             int sectionOrigin = destination.positionInBits;
             AddressedPredictionRecords.WriteSectionCount(_addressedSystemScratch.Count, destination);
             int recordsOrigin = destination.positionInBits;
-            using var payload = BitPackerPool.Get();
             using var body = BitPackerPool.Get();
             int writtenCount = 0;
+            AddressedPredictionRecords.IdState idState = default;
 
             try
             {
                 for (var i = 0; i < _addressedSystemScratch.Count; i++)
                 {
                     var system = _addressedSystemScratch[i];
-                    payload.ResetPositionAndMode(false);
 
+                    bool hasBaseline = baselineTick > 0 && system.HasUnchangedStateBaseline(baselineTick);
                     bool writeFull = fullFrame ||
-                                     (baselineTick > 0 && !system.HasUnchangedStateBaseline(baselineTick)) ||
+                                     (baselineTick > 0 && !hasBaseline) ||
                                      RequiresFullEntryState(
                                          timeline,
                                          system,
@@ -1265,23 +1305,19 @@ namespace PurrNet.Prediction
                                    !writeFull &&
                                    !ownBaseline &&
                                    !changed &&
+                                   hasBaseline &&
                                    system.RunCanOmitUnchangedState(baselineTick);
                     if (canOmit)
                         continue;
 
-                    payload.ResetPositionAndMode(false);
-                    if (!writeFull)
-                    {
-                        Packer<bool>.Write(payload, ownBaseline);
-                        if (ownBaseline)
-                            Packer<PackedUInt>.Write(payload, checked((uint)(tick - recordBaseline)));
-                    }
-                    AddressedPredictionRecords.WritePrefixedRecord(
+                    AddressedPredictionRecords.WriteStateRecord(
                         system.id,
                         writeFull,
-                        payload,
+                        ownBaseline,
+                        ownBaseline ? checked((uint)(tick - recordBaseline)) : 0u,
                         body,
-                        destination);
+                        destination,
+                        ref idState);
                     writtenCount++;
                 }
 
@@ -1312,12 +1348,13 @@ namespace PurrNet.Prediction
             }
             Packer<PackedUInt>.Write(destination, (uint)_visibleInputEntryScratch.Count);
             using var payload = BitPackerPool.Get();
+            AddressedPredictionRecords.IdState idState = default;
             foreach (int index in _visibleInputEntryScratch)
             {
                 ref readonly var entry = ref block.entries[index];
                 payload.ResetPositionAndMode(false);
                 payload.WriteBitDataWithoutConsumingIt(new BitData(block.packer, entry.bitOrigin, entry.bitLength));
-                AddressedPredictionRecords.WriteRecord(destination, entry.id, true, payload);
+                AddressedPredictionRecords.WriteRecord(destination, entry.id, true, payload, ref idState);
             }
         }
 
@@ -1531,6 +1568,12 @@ namespace PurrNet.Prediction
             if (!hasHierarchy)
                 return;
 
+            if (!fullFrame && !Packer<bool>.Read(frame))
+            {
+                ApplyAddressedUnchangedState(hierarchy, stateTick, baselineTick, serverTick, !deferUnityApply);
+                return;
+            }
+
             var outer = _addressedRead;
             _addressedRead = new AddressedReadContext
             {
@@ -1666,7 +1709,8 @@ namespace PurrNet.Prediction
             PredictedIdentity system,
             ulong stateTick,
             ulong baselineTick,
-            ulong serverTick)
+            ulong serverTick,
+            bool applyUnityState = true)
         {
             if (!system.RunCanReadUnchangedState(baselineTick))
             {
@@ -1684,7 +1728,7 @@ namespace PurrNet.Prediction
                 baselineTick,
                 serverTick);
 
-            if (!softCorrected)
+            if (!softCorrected && applyUnityState)
                 system.RunRollback(stateTick);
             system.lastVerifiedTick = stateTick;
         }
@@ -1734,16 +1778,22 @@ namespace PurrNet.Prediction
                 read.eventHandlers);
         }
 
+        private ulong _firstInputReadTick;
+        private AddressedPredictionRecords.ReadRecord _readFirstInputRecord;
+
+        void ReadFirstInputRecord(PredictedComponentID id, bool isFullState, BitPacker payload, int payloadBitCount)
+        {
+            StageVerifiedInput(_firstInputReadTick, id, payload, 0, payloadBitCount);
+        }
+
         void ReadAddressedFirstInputSection(BitPacker frame, ulong inputTick)
         {
             BeginVerifiedInputTranscript(inputTick, inputTick);
             BeginVerifiedInputTick();
+            _firstInputReadTick = inputTick;
             AddressedPredictionRecords.ReadSection(
                 source: frame,
-                readRecord: (id, _, payload, payloadBitCount) =>
-                {
-                    StageVerifiedInput(inputTick, id, payload, 0, payloadBitCount);
-                },
+                readRecord: _readFirstInputRecord ??= ReadFirstInputRecord,
                 onRecordFailure: OnAddressedRecordFailure);
         }
 

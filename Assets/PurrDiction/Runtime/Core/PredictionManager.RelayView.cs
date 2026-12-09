@@ -122,7 +122,7 @@ namespace PurrNet.Prediction
         internal const uint RelayOffsetMaxQuantized = (1u << RelayOffsetBits) - 1;
 
         private History<ViewOffsetSample> _localRelayOffsets;
-        private readonly Dictionary<PlayerID, History<ViewOffsetSample>> _relayOffsets = new();
+        private readonly Dictionary<PlayerID, History<ViewOffsetSample>> _relayOffsets = new(PredictionIdComparers.Players);
         private PlayerID? _lagCompensationViewer;
 
         internal static uint QuantizeRelayOffset(double offsetTicks)
@@ -136,23 +136,38 @@ namespace PurrNet.Prediction
 
         internal static double DequantizeRelayOffset(uint quantized) => quantized * RelayOffsetQuantum;
 
-        // The upload repeats the previous tick's offset with one bit; it changes rarely.
-        internal static void WriteRelayOffset(BitPacker packer, uint quantized, ref uint previous, bool first)
+        // The upload repeats the previous tick's offset (starting from 0) with one bit; it changes rarely.
+        internal static void WriteRelayOffset(BitPacker packer, uint quantized, ref uint previous, bool first = false)
         {
-            bool same = !first && quantized == previous;
+            bool same = quantized == previous;
             packer.WriteBits(same ? 1UL : 0UL, 1);
             if (!same)
                 packer.WriteBits(quantized, RelayOffsetBits);
             previous = quantized;
         }
 
-        internal static uint ReadRelayOffset(BitPacker packer, ref uint previous, bool first)
+        internal static uint ReadRelayOffset(BitPacker packer, ref uint previous, bool first = false)
         {
             bool same = packer.ReadBits(1) != 0;
-            if (same && first)
-                throw new InvalidOperationException("The first relay offset of an upload cannot repeat a previous one.");
             if (!same)
                 previous = (uint)packer.ReadBits(RelayOffsetBits);
+            return previous;
+        }
+
+        internal static void WriteViewOffset(BitPacker packer, uint quantized, ref uint previous)
+        {
+            bool same = quantized == previous;
+            packer.WriteBits(same ? 1UL : 0UL, 1);
+            if (!same)
+                packer.WriteBits(quantized, ViewOffsetBits);
+            previous = quantized;
+        }
+
+        internal static uint ReadViewOffset(BitPacker packer, ref uint previous)
+        {
+            bool same = packer.ReadBits(1) != 0;
+            if (!same)
+                previous = (uint)packer.ReadBits(ViewOffsetBits);
             return previous;
         }
 
@@ -268,12 +283,19 @@ namespace PurrNet.Prediction
             if (cachedIsServer || !isClient || _tickManager == null)
                 return;
 
-            _relayedRollback ??= new PurrNet.Modules.RollbackModule(_tickManager, gameObject.scene);
-
             for (var i = 0; i < _systemsCount; i++)
             {
                 var identity = _systems[i];
-                identity.SyncRelayedColliderCapture(_relayedRollback, identity.PresentsRelayedView(this), stateTick);
+                if (!identity)
+                    continue;
+                bool relayed = identity.PresentsRelayedView(this);
+                if (!relayed && _relayedRollback == null)
+                    continue;
+                if (identity.SyncRelayedColliderCapture(_relayedRollback, relayed, stateTick) && _relayedRollback == null)
+                {
+                    _relayedRollback = new PurrNet.Modules.RollbackModule(_tickManager, gameObject.scene);
+                    identity.SyncRelayedColliderCapture(_relayedRollback, true, stateTick);
+                }
             }
         }
 

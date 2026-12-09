@@ -16,8 +16,17 @@ namespace PurrNet.Prediction
         /// </summary>
         internal uint recordsRevision { get; private set; } = 1;
 
+        private int _parentedOrChildRecordCount;
+
+        private static bool IsParentedOrChild(in InstanceDetails record)
+            => record.parent.HasValue || record.pieceIndex.value > 0;
+
         private void SetRecord(PredictedObjectID id, in InstanceDetails record)
         {
+            if (_recordsById.TryGetValue(id, out var existing) && IsParentedOrChild(in existing))
+                _parentedOrChildRecordCount--;
+            if (IsParentedOrChild(in record))
+                _parentedOrChildRecordCount++;
             _recordsById[id] = record;
             recordsRevision++;
         }
@@ -25,17 +34,20 @@ namespace PurrNet.Prediction
         private bool RemoveRecordEntry(PredictedObjectID id)
         {
             recordsRevision++;
+            if (_recordsById.TryGetValue(id, out var existing) && IsParentedOrChild(in existing))
+                _parentedOrChildRecordCount--;
             return _recordsById.Remove(id);
         }
 
         private void ClearRecords()
         {
             _recordsById.Clear();
+            _parentedOrChildRecordCount = 0;
             recordsRevision++;
         }
         readonly Dictionary<PredictedObjectID, GameObject> _instanceMap = new (PredictionIdComparers.Objects);
         readonly Dictionary<GameObject, PredictedObjectID> _goToId = new ();
-        readonly HashSet<PredictedObjectID> _isSceneObject = new ();
+        readonly HashSet<PredictedObjectID> _isSceneObject = new (PredictionIdComparers.Objects);
         readonly List<PredictedObjectID> _reservedSceneObjects = new ();
         readonly Dictionary<int, PiecePrototype> _prototypes = new ();
         readonly PredictedPiecePool _pool = new ();
@@ -110,10 +122,10 @@ namespace PurrNet.Prediction
             return true;
         }
 
-        readonly Dictionary<PredictedObjectID, int> _targetIdsScratch = new ();
+        readonly Dictionary<PredictedObjectID, int> _targetIdsScratch = new (PredictionIdComparers.Objects);
         readonly List<InstanceDetails> _removalScratch = new ();
-        readonly HashSet<PredictedObjectID> _removalSetScratch = new ();
-        readonly Dictionary<PredictedObjectID, List<InstanceDetails>> _additionGroups = new ();
+        readonly HashSet<PredictedObjectID> _removalSetScratch = new (PredictionIdComparers.Objects);
+        readonly Dictionary<PredictedObjectID, List<InstanceDetails>> _additionGroups = new (PredictionIdComparers.Objects);
         readonly List<PredictedObjectID> _additionGroupOrder = new ();
         readonly Dictionary<uint, GameObject> _pieceGoScratch = new ();
         readonly List<PooledPiece> _takenPiecesScratch = new ();
@@ -124,20 +136,20 @@ namespace PurrNet.Prediction
         readonly List<GameObject> _collectScratch = new ();
         readonly HashSet<uint> _wantedPieceScratch = new ();
         readonly HashSet<uint> _donorNeededIndexScratch = new ();
-        readonly HashSet<PredictedObjectID> _removedRecordScratch = new ();
-        readonly Dictionary<PredictedObjectID, PredictedObjectID> _cascadeParentScratch = new ();
-        readonly Dictionary<PredictedObjectID, bool> _cascadeReachScratch = new ();
-        readonly Dictionary<PredictedObjectID, List<InstanceDetails>> _cascadeGroups = new ();
+        readonly HashSet<PredictedObjectID> _removedRecordScratch = new (PredictionIdComparers.Objects);
+        readonly Dictionary<PredictedObjectID, PredictedObjectID> _cascadeParentScratch = new (PredictionIdComparers.Objects);
+        readonly Dictionary<PredictedObjectID, bool> _cascadeReachScratch = new (PredictionIdComparers.Objects);
+        readonly Dictionary<PredictedObjectID, List<InstanceDetails>> _cascadeGroups = new (PredictionIdComparers.Objects);
         readonly List<PredictedObjectID> _cascadeGroupOrder = new ();
-        readonly Dictionary<PredictedObjectID, int> _cascadeGroupDepth = new ();
+        readonly Dictionary<PredictedObjectID, int> _cascadeGroupDepth = new (PredictionIdComparers.Objects);
         CascadeGroupComparer _cascadeGroupComparer;
-        readonly HashSet<PredictedObjectID> _cascadeMemberScratch = new ();
+        readonly HashSet<PredictedObjectID> _cascadeMemberScratch = new (PredictionIdComparers.Objects);
         readonly List<InstanceDetails> _cascadeRootScratch = new ();
-        readonly Dictionary<PredictedObjectID, DecorationAnchor> _pendingDecorationRestores = new ();
+        readonly Dictionary<PredictedObjectID, DecorationAnchor> _pendingDecorationRestores = new (PredictionIdComparers.Objects);
         readonly List<PredictedObjectID> _decorationRestoreScratch = new ();
 
-        readonly Dictionary<PredictedObjectID, HashSet<PredictedObjectID>> _visibilityParentsByRoot = new ();
-        readonly Dictionary<PredictedObjectID, HashSet<PredictedObjectID>> _visibilityChildrenByRoot = new ();
+        readonly Dictionary<PredictedObjectID, HashSet<PredictedObjectID>> _visibilityParentsByRoot = new (PredictionIdComparers.Objects);
+        readonly Dictionary<PredictedObjectID, HashSet<PredictedObjectID>> _visibilityChildrenByRoot = new (PredictionIdComparers.Objects);
         readonly Queue<PredictedObjectID> _visibilityDependencyQueue = new ();
 
         bool _visibilityDependencyCacheDirty = true;
@@ -246,11 +258,11 @@ namespace PurrNet.Prediction
 
         private bool _isRollingBack = false;
 
-        readonly HashSet<PredictedObjectID> _verifiedApplyEntrants = new ();
-        readonly HashSet<PredictedObjectID> _replacedEntrantsScratch = new ();
+        readonly HashSet<PredictedObjectID> _verifiedApplyEntrants = new (PredictionIdComparers.Objects);
+        readonly HashSet<PredictedObjectID> _replacedEntrantsScratch = new (PredictionIdComparers.Objects);
 
-        readonly Dictionary<PredictedObjectID, SpawnKey> _spawnKeys = new ();
-        readonly Dictionary<PredictedComponentID, int> _spawnOrdinals = new ();
+        readonly Dictionary<PredictedObjectID, SpawnKey> _spawnKeys = new (PredictionIdComparers.Objects);
+        readonly Dictionary<PredictedComponentID, int> _spawnOrdinals = new (PredictionIdComparers.Components);
         uint _spawnOrdinalPass = uint.MaxValue;
 
         private SpawnKey NextSpawnKey()
@@ -1701,10 +1713,13 @@ namespace PurrNet.Prediction
                 _suppressParentWarnings = false;
             }
 
-            for (var i = 0; i < _cascadeRootScratch.Count; i++)
-                PromoteOrphans(_cascadeRootScratch[i]);
+            if (_parentedOrChildRecordCount > 0 || PredictedParent.aliveCount > 0)
+            {
+                for (var i = 0; i < _cascadeRootScratch.Count; i++)
+                    PromoteOrphans(_cascadeRootScratch[i]);
 
-            RebaseSurvivorsOfDeletedParents();
+                RebaseSurvivorsOfDeletedParents();
+            }
 
             foreach (var group in _cascadeGroups.Values)
                 ListPool<InstanceDetails>.Destroy(group);
@@ -1719,6 +1734,13 @@ namespace PurrNet.Prediction
         {
             _cascadeParentScratch.Clear();
             _cascadeReachScratch.Clear();
+
+            if (_parentedOrChildRecordCount == 0 && PredictedParent.aliveCount == 0)
+            {
+                _removalScratch.Add(target);
+                _removalSetScratch.Add(target.instanceId);
+                return;
+            }
 
             for (var i = 0; i < _spawnedPrefabs.Count; i++)
             {
@@ -1823,7 +1845,8 @@ namespace PurrNet.Prediction
 
         private PredictedObjectID? EffectiveParentObject(in InstanceDetails record)
         {
-            if (_instanceMap.TryGetValue(record.instanceId, out var go) && go &&
+            if (PredictedParent.aliveCount > 0 &&
+                _instanceMap.TryGetValue(record.instanceId, out var go) && go &&
                 go.TryGetComponent<PredictedParent>(out var carrier))
             {
                 var link = carrier.resolvedParent;

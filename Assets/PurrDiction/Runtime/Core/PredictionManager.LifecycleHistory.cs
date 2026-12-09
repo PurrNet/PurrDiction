@@ -284,17 +284,21 @@ namespace PurrNet.Prediction
 
         private void PublishLifecycleTick(ulong tick, int index, LifecycleTick captured)
         {
+            ulong previousLatest = _latestLifecycleTick;
             _lifecycleCaptureScratch = _lifecycleHistory[index];
             _lifecycleHistory[index] = captured;
             _latestLifecycleTick = tick;
             // Tick jumps can leave expired slots beyond the one just overwritten.
-            for (int i = 0; i < _lifecycleHistory.Length; i++)
+            if (previousLatest != 0 && tick > previousLatest + 1)
             {
-                var old = _lifecycleHistory[i];
-                if (old != null && tick - old.tick > verifiedHistoryWindowTicks)
+                for (int i = 0; i < _lifecycleHistory.Length; i++)
                 {
-                    ReleaseLifecycleTick(old);
-                    _lifecycleHistory[i] = null;
+                    var old = _lifecycleHistory[i];
+                    if (old != null && tick - old.tick > verifiedHistoryWindowTicks)
+                    {
+                        ReleaseLifecycleTick(old);
+                        _lifecycleHistory[i] = null;
+                    }
                 }
             }
         }
@@ -328,13 +332,13 @@ namespace PurrNet.Prediction
                 a.spawnedPrefabs.isDisposed != b.spawnedPrefabs.isDisposed ||
                 a.toDelete.isDisposed != b.toDelete.isDisposed)
                 return false;
-            if (!a.spawnedPrefabs.isDisposed)
+            if (!a.spawnedPrefabs.isDisposed && !ReferenceEquals(a.spawnedPrefabs.list, b.spawnedPrefabs.list))
             {
                 if (a.spawnedPrefabs.Count != b.spawnedPrefabs.Count) return false;
                 for (int i = 0; i < a.spawnedPrefabs.Count; i++)
                     if (!a.spawnedPrefabs[i].Equals(b.spawnedPrefabs[i])) return false;
             }
-            if (!a.toDelete.isDisposed)
+            if (!a.toDelete.isDisposed && !ReferenceEquals(a.toDelete.list, b.toDelete.list))
             {
                 if (a.toDelete.Count != b.toDelete.Count) return false;
                 for (int i = 0; i < a.toDelete.Count; i++)
@@ -455,6 +459,7 @@ namespace PurrNet.Prediction
                     }
                     records.ResetPositionAndMode(false);
                     int entries = 0;
+                    AddressedPredictionRecords.IdState idState = default;
                     foreach (var state in entry.entrants)
                     {
                         bool visible = timeline.isPassThrough || state.root.instanceId.value == 1 ||
@@ -465,7 +470,7 @@ namespace PurrNet.Prediction
                             continue;
                         payload.ResetPositionAndMode(false);
                         payload.WriteBitDataWithoutConsumingIt(new BitData(entry.payload, state.origin, state.bits));
-                        AddressedPredictionRecords.WriteRecord(records, state.id, true, payload);
+                        AddressedPredictionRecords.WriteRecord(records, state.id, true, payload, ref idState);
                         entries++;
                     }
                     AddressedPredictionRecords.WriteSectionCount(entries, frame);

@@ -85,14 +85,114 @@ namespace PurrNet.Prediction
             destination.SetBitPosition(newEnd);
         }
 
+        internal struct IdState
+        {
+            internal bool hasPrevious;
+            internal PredictedComponentID previous;
+        }
+
+        // BitPacker is not the first parameter so PurrNet codegen does not discover this as a global serializer.
+        internal static void WriteComponentId(PredictedComponentID id, ref IdState state, BitPacker destination)
+        {
+            if (state.hasPrevious)
+            {
+                uint prevObj = state.previous.objectId.instanceId.value;
+                uint curObj = id.objectId.instanceId.value;
+                if (curObj == prevObj && id.componentId.value > state.previous.componentId.value)
+                {
+                    destination.WriteBit(true);
+                    uint compDelta = id.componentId.value - state.previous.componentId.value - 1u;
+                    if (compDelta == 0u)
+                        destination.WriteBit(true);
+                    else
+                    {
+                        destination.WriteBit(false);
+                        Packer<PackedUInt>.Write(destination, compDelta);
+                    }
+                    state.previous = id;
+                    return;
+                }
+
+                destination.WriteBit(false);
+                if (curObj > prevObj)
+                {
+                    destination.WriteBit(true);
+                    Packer<PackedUInt>.Write(destination, curObj - prevObj);
+                }
+                else
+                {
+                    destination.WriteBit(false);
+                    Packer<PackedUInt>.Write(destination, curObj);
+                }
+            }
+            else
+            {
+                Packer<PackedUInt>.Write(destination, id.objectId.instanceId);
+                state.hasPrevious = true;
+            }
+
+            if (id.componentId.value == 0u)
+                destination.WriteBit(false);
+            else
+            {
+                destination.WriteBit(true);
+                Packer<PackedUInt>.Write(destination, id.componentId);
+            }
+
+            state.previous = id;
+        }
+
+        internal static PredictedComponentID ReadComponentId(ref IdState state, BitPacker source)
+        {
+            uint objId;
+            if (state.hasPrevious)
+            {
+                if (source.ReadBit())
+                {
+                    objId = state.previous.objectId.instanceId.value;
+                    uint compDelta = source.ReadBit() ? 0u : (uint)Packer<PackedUInt>.Read(source);
+                    var sameObj = new PredictedComponentID(
+                        new PredictedObjectID(objId),
+                        state.previous.componentId.value + 1u + compDelta);
+                    state.previous = sameObj;
+                    return sameObj;
+                }
+
+                bool ascending = source.ReadBit();
+                uint rawObj = Packer<PackedUInt>.Read(source);
+                objId = ascending ? state.previous.objectId.instanceId.value + rawObj : rawObj;
+            }
+            else
+            {
+                objId = Packer<PackedUInt>.Read(source);
+                state.hasPrevious = true;
+            }
+
+            uint compId = source.ReadBit() ? (uint)Packer<PackedUInt>.Read(source) : 0u;
+            var decoded = new PredictedComponentID(new PredictedObjectID(objId), compId);
+            state.previous = decoded;
+            return decoded;
+        }
+
         public static void WriteRecord(
             BitPacker destination,
             PredictedComponentID id,
             bool isFullState,
             BitPacker payload)
         {
+            IdState idState = default;
+            WriteRecord(destination, id, isFullState, payload, ref idState);
+        }
+
+        internal static void WriteRecord(
+            BitPacker destination,
+            PredictedComponentID id,
+            bool isFullState,
+            BitPacker payload,
+            ref IdState idState)
+        {
             int payloadBits = payload.positionInBits;
-            Packer<PredictedComponentID>.Write(destination, id);
+            WriteComponentId(id, ref idState, destination);
             Packer<bool>.Write(destination, isFullState);
             Packer<PackedUInt>.Write(destination, (uint)payloadBits);
             destination.WriteBitsWithoutConsumingIt(payload, payloadBits);
@@ -106,13 +206,57 @@ namespace PurrNet.Prediction
             BitPacker body,
             BitPacker destination)
         {
+            IdState idState = default;
+            WritePrefixedRecord(id, isFullState, prefix, body, destination, ref idState);
+        }
+
+        internal static void WritePrefixedRecord(
+            PredictedComponentID id,
+            bool isFullState,
+            BitPacker prefix,
+            BitPacker body,
+            BitPacker destination,
+            ref IdState idState)
+        {
             int prefixBits = prefix.positionInBits;
             int bodyBits = body.positionInBits;
-            Packer<PredictedComponentID>.Write(destination, id);
+            WriteComponentId(id, ref idState, destination);
             Packer<bool>.Write(destination, isFullState);
             Packer<PackedUInt>.Write(destination, checked((uint)(prefixBits + bodyBits)));
             destination.WriteBitsWithoutConsumingIt(prefix, prefixBits);
             destination.WriteBitsWithoutConsumingIt(body, bodyBits);
+        }
+
+        // Writes a delta or full state record without renting a staging BitPacker for the 1-bit ownBaseline prefix.
+        internal static void WriteStateRecord(
+            PredictedComponentID id,
+            bool isFullState,
+            bool ownBaseline,
+            uint ownBaselineOffset,
+            BitPacker body,
+            BitPacker destination,
+            ref IdState idState)
+        {
+            int bodyBits = body.positionInBits;
+            int prefixBits = isFullState ? 0 : (ownBaseline ? 1 + PackedUIntBits(ownBaselineOffset) : 1);
+            WriteComponentId(id, ref idState, destination);
+            Packer<bool>.Write(destination, isFullState);
+            Packer<PackedUInt>.Write(destination, checked((uint)(prefixBits + bodyBits)));
+            if (!isFullState)
+            {
+                Packer<bool>.Write(destination, ownBaseline);
+                if (ownBaseline)
+                    Packer<PackedUInt>.Write(destination, ownBaselineOffset);
+            }
+            destination.WriteBitsWithoutConsumingIt(body, bodyBits);
+        }
+
+        private static int PackedUIntBits(uint value)
+        {
+            int bits = 8;
+            for (value >>= 7; value != 0; value >>= 7)
+                bits += 8;
+            return bits;
         }
 
         internal static void ReadSection(ReadRecord readRecord, BitPacker source, RecordFailure onRecordFailure = null)
@@ -124,8 +268,9 @@ namespace PurrNet.Prediction
 
             // Readers copy what they keep, so one bounded payload can serve every record.
             using var boundedPayload = BitPackerPool.Get();
+            IdState idState = default;
             for (uint i = 0; i < count.value; i++)
-                ReadOne(readRecord, source, boundedPayload, onRecordFailure);
+                ReadOne(readRecord, source, boundedPayload, onRecordFailure, ref idState);
         }
 
         // Decodes each payload straight from the frame instead of staging it. Readers see the
@@ -136,14 +281,15 @@ namespace PurrNet.Prediction
         {
             PackedUInt count = default;
             Packer<PackedUInt>.Read(source, ref count);
+            IdState idState = default;
             for (uint i = 0; i < count.value; i++)
-                ReadOneInPlace(readRecord, source, onRecordFailure);
+                ReadOneInPlace(readRecord, source, onRecordFailure, ref idState);
         }
 
-        static void ReadOneInPlace(ReadRecord readRecord, BitPacker source, RecordFailure onRecordFailure)
+        static void ReadOneInPlace(ReadRecord readRecord, BitPacker source, RecordFailure onRecordFailure,
+            ref IdState idState)
         {
-            PredictedComponentID id = default;
-            Packer<PredictedComponentID>.Read(source, ref id);
+            PredictedComponentID id = ReadComponentId(ref idState, source);
 
             bool isFullState = default;
             Packer<bool>.Read(source, ref isFullState);
@@ -180,9 +326,10 @@ namespace PurrNet.Prediction
             if (source.positionInBits > endBit || count > maximumRecords ||
                 count > (uint)(endBit - source.positionInBits))
                 throw new InvalidOperationException("Addressed section count exceeds its frame.");
+            IdState idState = default;
             for (uint i = 0; i < count; i++)
             {
-                Packer<PredictedComponentID>.Read(source);
+                ReadComponentId(ref idState, source);
                 Packer<bool>.Read(source);
                 uint bits = Packer<PackedUInt>.Read(source);
                 int next = checked(source.positionInBits + checked((int)bits));
@@ -195,14 +342,14 @@ namespace PurrNet.Prediction
         internal static void ReadOne(ReadRecord readRecord, BitPacker source, RecordFailure onRecordFailure = null)
         {
             using var boundedPayload = BitPackerPool.Get();
-            ReadOne(readRecord, source, boundedPayload, onRecordFailure);
+            IdState idState = default;
+            ReadOne(readRecord, source, boundedPayload, onRecordFailure, ref idState);
         }
 
         static void ReadOne(ReadRecord readRecord, BitPacker source, BitPacker boundedPayload,
-            RecordFailure onRecordFailure)
+            RecordFailure onRecordFailure, ref IdState idState)
         {
-            PredictedComponentID id = default;
-            Packer<PredictedComponentID>.Read(source, ref id);
+            PredictedComponentID id = ReadComponentId(ref idState, source);
 
             bool isFullState = default;
             Packer<bool>.Read(source, ref isFullState);

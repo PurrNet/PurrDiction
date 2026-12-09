@@ -53,12 +53,13 @@ namespace PurrNet.Prediction.Tests.Editor
                 using var frame = BitPackerPool.Get();
                 Prefix(offset, frame);
                 AddressedPredictionRecords.WriteSectionCount(ids.Length, frame);
+                AddressedPredictionRecords.IdState idState = default;
                 for (int i = 0; i < ids.Length; i++)
                 {
                     using var payload = BitPackerPool.Get();
                     payload.WriteBits(0x2D5UL + (ulong)i, 10);
                     payload.WriteBits((0x7A3C1E5UL * (ulong)(i + 1)) & ((1UL << 27) - 1), 27);
-                    AddressedPredictionRecords.WriteRecord(frame, ids[i], i == 1, payload);
+                    AddressedPredictionRecords.WriteRecord(frame, ids[i], i == 1, payload, ref idState);
                 }
                 frame.WriteBits(0x4A7, 11);
                 frame.ResetPositionAndMode(true);

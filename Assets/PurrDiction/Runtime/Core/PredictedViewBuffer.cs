@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using Unity.IL2CPP.CompilerServices;
 
 namespace PurrNet.Prediction
@@ -61,7 +62,8 @@ namespace PurrNet.Prediction
 
         private void DropOldest()
         {
-            At(0) = default;
+            if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+                At(0) = default;
             _head = _head + 1 == _length ? 0 : _head + 1;
             _count--;
         }
@@ -95,7 +97,7 @@ namespace PurrNet.Prediction
         {
             if (tick == _anchorTick)
             {
-                DisposeHeld(_anchor);
+                DisposeHeld(ref _anchor);
                 _anchor = value;
                 return;
             }
@@ -113,7 +115,7 @@ namespace PurrNet.Prediction
             if (index > 0 && At(index - 1).tick == tick)
             {
                 ref var existing = ref At(index - 1);
-                DisposeHeld(existing.value);
+                DisposeHeld(ref existing.value);
                 existing.value = value;
                 return;
             }
@@ -127,7 +129,7 @@ namespace PurrNet.Prediction
 
             while (_count > _capacity)
             {
-                DisposeHeld(At(0).value);
+                DisposeHeld(ref At(0).value);
                 DropOldest();
             }
         }
@@ -144,7 +146,8 @@ namespace PurrNet.Prediction
         }
 
         // A slot still holding default(T) (never filled, or teleported to default on release) owns nothing.
-        static void DisposeHeld(T value)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void DisposeHeld(ref T value)
         {
             if (!StateLifetime.IsUnset(ref value))
                 value.Dispose();
@@ -158,12 +161,12 @@ namespace PurrNet.Prediction
         {
             while (_count > 0)
             {
-                DisposeHeld(At(0).value);
+                DisposeHeld(ref At(0).value);
                 DropOldest();
             }
             _head = 0;
 
-            DisposeHeld(_anchor);
+            DisposeHeld(ref _anchor);
             _anchor = value;
             _anchorTick = tick;
         }
@@ -178,7 +181,7 @@ namespace PurrNet.Prediction
             while (_count > 0 && At(0).tick <= presentTick)
             {
                 ref var reached = ref At(0);
-                DisposeHeld(_anchor);
+                DisposeHeld(ref _anchor);
                 _anchor = reached.value;
                 _anchorTick = reached.tick;
                 DropOldest();

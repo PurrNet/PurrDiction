@@ -100,12 +100,23 @@ namespace PurrNet.Prediction
             return base.ResolveSetupPredictionPolicy();
         }
 
+        private bool _transformPolicyOwnerResolved;
+
         public bool TryGetTransformPolicyOwner(out PredictedIdentity policyOwner)
         {
-            if (_transformPolicyOwner && _transformPolicyOwner.controlsTransformPolicy)
+            if (_transformPolicyOwnerResolved)
             {
-                policyOwner = _transformPolicyOwner;
-                return true;
+                if (_transformPolicyOwner && _transformPolicyOwner.controlsTransformPolicy)
+                {
+                    policyOwner = _transformPolicyOwner;
+                    return true;
+                }
+
+                if (_transformPolicyOwner is null)
+                {
+                    policyOwner = null;
+                    return false;
+                }
             }
 
             var identities = DisposableList<PredictedIdentity>.Create(4);
@@ -119,6 +130,7 @@ namespace PurrNet.Prediction
                         continue;
 
                     _transformPolicyOwner = identity;
+                    _transformPolicyOwnerResolved = true;
                     policyOwner = identity;
                     return true;
                 }
@@ -128,29 +140,52 @@ namespace PurrNet.Prediction
                 identities.Dispose();
             }
 
+            _transformPolicyOwner = null;
+            _transformPolicyOwnerResolved = true;
             policyOwner = null;
             return false;
         }
 
-        protected override void WriteDeltaState(BitPacker packer, in PredictedTransformState baseline, in PredictedTransformState current)
+        protected override PredictedTransformState GetFirstStateBaseline() => new PredictedTransformState
+        {
+            unityRotation = Quaternion.identity
+        };
+
+        internal override void WriteFirstStateValue(BitPacker packer, in PredictedTransformState baseline, in PredictedTransformState current)
+        {
+            WriteDeltaStateAndCheckChanged(packer, in baseline, in current);
+        }
+
+        internal override void ReadFirstStateValue(BitPacker packer, in PredictedTransformState baseline, ref PredictedTransformState state)
+        {
+            ReadDeltaState(packer, in baseline, ref state);
+        }
+
+        internal override bool WriteDeltaStateAndCheckChanged(BitPacker packer, in PredictedTransformState baseline, in PredictedTransformState current)
         {
             switch (_floatAccuracy)
             {
                 case FloatAccuracy.Purrfect:
-                    base.WriteDeltaState(packer, in baseline, in current);
-                    break;
+                    return DeltaPacker<PredictedTransformState>.Write(packer, baseline, current);
                 case FloatAccuracy.Medium:
-                    DeltaPacker<PredictedTransformCompressedState>.Write(packer,
-                        new PredictedTransformCompressedState(baseline),
-                        new PredictedTransformCompressedState(current));
-                    break;
+                {
+                    bool posChanged = QuantizedDeltaCodec.WriteVector3Delta(in baseline.unityPosition, in current.unityPosition, packer);
+                    var bRot = new PackedQuaternion(PredictedTransformCompressedState.CanonicalizeRotation(baseline.unityRotation));
+                    var cRot = new PackedQuaternion(PredictedTransformCompressedState.CanonicalizeRotation(current.unityRotation));
+                    bool rotChanged = DeltaPacker<PackedQuaternion>.Write(packer, bRot, cRot);
+                    return posChanged | rotChanged;
+                }
                 case FloatAccuracy.Low:
-                    DeltaPacker<PredictedTransformHalfState>.Write(packer,
+                    return DeltaPacker<PredictedTransformHalfState>.Write(packer,
                         new PredictedTransformHalfState(baseline),
                         new PredictedTransformHalfState(current));
-                    break;
                 default: throw new ArgumentOutOfRangeException();
             }
+        }
+
+        protected override void WriteDeltaState(BitPacker packer, in PredictedTransformState baseline, in PredictedTransformState current)
+        {
+            WriteDeltaStateAndCheckChanged(packer, in baseline, in current);
         }
 
         protected override void ReadDeltaState(BitPacker packer, in PredictedTransformState baseline, ref PredictedTransformState state)
@@ -162,11 +197,11 @@ namespace PurrNet.Prediction
                     break;
                 case FloatAccuracy.Medium:
                 {
-                    PredictedTransformCompressedState compressedState = default;
-                    DeltaPacker<PredictedTransformCompressedState>.Read(packer, new PredictedTransformCompressedState(baseline), ref compressedState);
-
-                    state.unityPosition = compressedState.unityPosition;
-                    state.unityRotation = ((Quaternion)compressedState.unityRotation).normalized;
+                    state.unityPosition = QuantizedDeltaCodec.ReadVector3Delta(in baseline.unityPosition, packer);
+                    var bRot = new PackedQuaternion(PredictedTransformCompressedState.CanonicalizeRotation(baseline.unityRotation));
+                    PackedQuaternion rot = default;
+                    DeltaPacker<PackedQuaternion>.Read(packer, bRot, ref rot);
+                    state.unityRotation = ((Quaternion)rot).normalized;
                     break;
                 }
                 case FloatAccuracy.Low:
@@ -247,7 +282,7 @@ namespace PurrNet.Prediction
         private PredictedTransformState _oldPrediction;
         private Vector3 _accumulatedPositionError;
         private Quaternion _accumulatedRotationError = Quaternion.identity;
-        private bool _teleportNextFrame;
+        private int _teleportFrame = -1;
 
         private Vector3 _softPositionError;
         private Quaternion _softRotationError = Quaternion.identity;
@@ -290,7 +325,7 @@ namespace PurrNet.Prediction
             _accumulatedRotationError = Quaternion.identity;
             _viewState = null;
             _oldPrediction = default;
-            _teleportNextFrame = true;
+            _teleportFrame = Time.frameCount;
             ClearSoftCorrection();
         }
 
@@ -558,12 +593,6 @@ namespace PurrNet.Prediction
                 Destroy(_graphics.gameObject);
         }
 
-        private void LateUpdate()
-        {
-            if (_teleportNextFrame)
-                _teleportNextFrame = false;
-        }
-
         protected override void ModifyRollbackViewState(ref PredictedTransformState state, float delta, bool accumulateError)
         {
             UpdateActiveViewFrame(ref state);
@@ -612,7 +641,7 @@ namespace PurrNet.Prediction
             var snapRot = rotationError > rotThreshold.y;
             var skipRot = rotationError < rotThreshold.x;
 
-            if (_teleportNextFrame)
+            if (_teleportFrame == Time.frameCount)
             {
                 snapPos = true;
                 snapRot = true;
@@ -669,12 +698,21 @@ namespace PurrNet.Prediction
             state = newView;
         }
 
+        internal override bool NeedsVerifiedStateInViewHooks => false;
+
         protected override PredictedTransformState Interpolate(PredictedTransformState from, PredictedTransformState to, float t)
         {
+            if (t <= 0f)
+                return from;
+            if (t >= 1f)
+                return to;
+
             return new PredictedTransformState
             {
-                unityPosition = Vector3.Lerp(from.unityPosition, to.unityPosition, t),
-                unityRotation = Quaternion.Slerp(from.unityRotation, to.unityRotation, t)
+                unityPosition = Vector3.LerpUnclamped(from.unityPosition, to.unityPosition, t),
+                unityRotation = from.unityRotation == to.unityRotation
+                    ? from.unityRotation
+                    : Quaternion.SlerpUnclamped(from.unityRotation, to.unityRotation, t)
             };
         }
 

@@ -257,10 +257,10 @@ namespace PurrNet.Prediction
                     return;
 
                 ClearStaleFreeze();
+                if (!preservesStateOnSetup)
+                    RestoreDefaultPhysicsMode();
             }
 
-            if (!preservesStateOnSetup)
-                RestoreDefaultPhysicsMode();
             _appliedKinematicPolicy = PredictionPolicy.FullPrediction;
             ApplyEffectiveKinematic();
         }
@@ -509,25 +509,69 @@ namespace PurrNet.Prediction
                 _eventMask = PhysicsEventMask.None;
         }
 
-        protected override void WriteDeltaState(BitPacker packer, in UnityRigidbodyState baseline, in UnityRigidbodyState current)
+        protected override UnityRigidbodyState GetFirstStateBaseline() => new UnityRigidbodyState
+        {
+            useGravity = true
+        };
+
+        internal override void WriteFirstStateValue(BitPacker packer, in UnityRigidbodyState baseline, in UnityRigidbodyState current)
+        {
+            WriteDeltaStateAndCheckChanged(packer, in baseline, in current);
+        }
+
+        internal override void ReadFirstStateValue(BitPacker packer, in UnityRigidbodyState baseline, ref UnityRigidbodyState state)
+        {
+            ReadDeltaState(packer, in baseline, ref state);
+        }
+
+        private static byte PackFlags(in UnityRigidbodyState state)
+            => (byte)((state.isKinematic ? 1 : 0) | (state.isSleeping ? 2 : 0) | (state.useGravity ? 4 : 0));
+
+        internal override bool WriteDeltaStateAndCheckChanged(BitPacker packer, in UnityRigidbodyState baseline, in UnityRigidbodyState current)
         {
             switch (_floatAccuracy)
             {
                 case FloatAccuracy.Purrfect:
-                    base.WriteDeltaState(packer, in baseline, in current);
-                    break;
+                    return DeltaPacker<UnityRigidbodyState>.Write(packer, baseline, current);
                 case FloatAccuracy.Medium:
-                    DeltaPacker<UnityRigidbodyCompressedState>.Write(packer,
-                        new UnityRigidbodyCompressedState(baseline),
-                        new UnityRigidbodyCompressedState(current));
-                    break;
+                {
+                    byte bFlags = PackFlags(in baseline);
+                    byte cFlags = PackFlags(in current);
+                    bool flagsChanged = bFlags != cFlags;
+                    packer.WriteBit(flagsChanged);
+                    if (flagsChanged)
+                        packer.WriteBits(cFlags, 3);
+
+                    if (current.isKinematic || current.isSleeping)
+                        return flagsChanged;
+
+                    bool linChanged = QuantizedDeltaCodec.WriteVector3Delta(in baseline.linearVelocity, in current.linearVelocity, packer);
+                    bool angChanged = QuantizedDeltaCodec.WriteVector3Delta(in baseline.angularVelocity, in current.angularVelocity, packer);
+                    return flagsChanged | linChanged | angChanged;
+                }
                 case FloatAccuracy.Low:
-                    DeltaPacker<UnityRigidbodyHalfState>.Write(packer,
-                        new UnityRigidbodyHalfState(baseline),
-                        new UnityRigidbodyHalfState(current));
-                    break;
+                {
+                    byte bFlags = PackFlags(in baseline);
+                    byte cFlags = PackFlags(in current);
+                    bool flagsChanged = bFlags != cFlags;
+                    packer.WriteBit(flagsChanged);
+                    if (flagsChanged)
+                        packer.WriteBits(cFlags, 3);
+
+                    if (current.isKinematic || current.isSleeping)
+                        return flagsChanged;
+
+                    bool linChanged = DeltaPacker<HalfVector3>.Write(packer, baseline.linearVelocity, current.linearVelocity);
+                    bool angChanged = DeltaPacker<HalfVector3>.Write(packer, baseline.angularVelocity, current.angularVelocity);
+                    return flagsChanged | linChanged | angChanged;
+                }
                 default: throw new ArgumentOutOfRangeException();
             }
+        }
+
+        protected override void WriteDeltaState(BitPacker packer, in UnityRigidbodyState baseline, in UnityRigidbodyState current)
+        {
+            WriteDeltaStateAndCheckChanged(packer, in baseline, in current);
         }
 
         protected override void ReadDeltaState(BitPacker packer, in UnityRigidbodyState baseline, ref UnityRigidbodyState state)
@@ -539,26 +583,40 @@ namespace PurrNet.Prediction
                     break;
                 case FloatAccuracy.Medium:
                 {
-                    UnityRigidbodyCompressedState compressedState = default;
-                    DeltaPacker<UnityRigidbodyCompressedState>.Read(packer, new UnityRigidbodyCompressedState(baseline), ref compressedState);
+                    byte flags = packer.ReadBit() ? (byte)packer.ReadBits(3) : PackFlags(in baseline);
+                    state.isKinematic = (flags & 1) != 0;
+                    state.isSleeping = (flags & 2) != 0;
+                    state.useGravity = (flags & 4) != 0;
+                    if (state.isKinematic || state.isSleeping)
+                    {
+                        state.linearVelocity = default;
+                        state.angularVelocity = default;
+                        break;
+                    }
 
-                    state.linearVelocity = compressedState.linearVelocity;
-                    state.angularVelocity = compressedState.angularVelocity;
-                    state.isKinematic = compressedState.isKinematic;
-                    state.isSleeping = compressedState.isSleeping;
-                    state.useGravity = compressedState.useGravity;
+                    state.linearVelocity = QuantizedDeltaCodec.ReadVector3Delta(in baseline.linearVelocity, packer);
+                    state.angularVelocity = QuantizedDeltaCodec.ReadVector3Delta(in baseline.angularVelocity, packer);
                     break;
                 }
                 case FloatAccuracy.Low:
                 {
-                    UnityRigidbodyHalfState halfState = default;
-                    DeltaPacker<UnityRigidbodyHalfState>.Read(packer, new UnityRigidbodyHalfState(baseline), ref halfState);
+                    byte flags = packer.ReadBit() ? (byte)packer.ReadBits(3) : PackFlags(in baseline);
+                    state.isKinematic = (flags & 1) != 0;
+                    state.isSleeping = (flags & 2) != 0;
+                    state.useGravity = (flags & 4) != 0;
+                    if (state.isKinematic || state.isSleeping)
+                    {
+                        state.linearVelocity = default;
+                        state.angularVelocity = default;
+                        break;
+                    }
 
-                    state.linearVelocity = halfState.linearVelocity;
-                    state.angularVelocity = halfState.angularVelocity;
-                    state.isKinematic = halfState.isKinematic;
-                    state.isSleeping = halfState.isSleeping;
-                    state.useGravity = halfState.useGravity;
+                    HalfVector3 lin = default;
+                    HalfVector3 ang = default;
+                    DeltaPacker<HalfVector3>.Read(packer, baseline.linearVelocity, ref lin);
+                    DeltaPacker<HalfVector3>.Read(packer, baseline.angularVelocity, ref ang);
+                    state.linearVelocity = lin;
+                    state.angularVelocity = ang;
                     break;
                 }
                 default: throw new ArgumentOutOfRangeException();
@@ -733,18 +791,28 @@ namespace PurrNet.Prediction
                 return;
             }
 
-            isKinematic = state.isKinematic;
-            useGravity = state.useGravity;
+            if (isKinematic != state.isKinematic)
+                isKinematic = state.isKinematic;
+            if (useGravity != state.useGravity)
+                useGravity = state.useGravity;
+
+            bool currentlySleeping = _rigidbody.IsSleeping();
             if (!state.isKinematic)
             {
-                linearVelocity = state.linearVelocity;
-                angularVelocity = state.angularVelocity;
+                // Avoid writing velocity onto an already-sleeping body when restoring a sleeping state,
+                // because assigning velocity wakes the PhysX actor only to re-sleep it immediately below.
+                if (!(state.isSleeping && currentlySleeping))
+                {
+                    linearVelocity = state.linearVelocity;
+                    angularVelocity = state.angularVelocity;
+                    currentlySleeping = _rigidbody.IsSleeping();
+                }
             }
 
-            if (_rigidbody.IsSleeping() != state.isSleeping)
+            if (currentlySleeping != state.isSleeping)
             {
                 if (state.isSleeping)
-                     _rigidbody.Sleep();
+                    _rigidbody.Sleep();
                 else _rigidbody.WakeUp();
             }
         }

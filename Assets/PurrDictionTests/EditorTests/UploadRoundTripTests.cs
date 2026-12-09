@@ -118,12 +118,22 @@ namespace PurrNet.Prediction.Tests.Editor
                 var server = CreateManager(serverObject);
                 SetLocalTick(server, serverTick);
                 var payload = BitPackerPool.Get();
+                uint prevView = 0;
+                uint prevRelay = 0;
                 for (uint i = 0; i < tickCount; i++)
                 {
-                    payload.WriteBits(0, PredictionManager.ViewOffsetBits);
-                    WriteExplicitRelayOffset(payload, 0);
-                    Packer<PackedUInt>.Write(payload, 0U);
-                    Packer<PackedUInt>.Write(payload, 0U);
+                    PredictionManager.WriteViewOffset(payload, 0, ref prevView);
+                    PredictionManager.WriteRelayOffset(payload, 0, ref prevRelay);
+                    if (i == 0)
+                    {
+                        Packer<PackedUInt>.Write(payload, 8U); // 1 byte: PackedUInt(0) count
+                        Packer<PackedUInt>.Write(payload, 0U);
+                    }
+                    else
+                    {
+                        Packer<PackedUInt>.Write(payload, 1U); // 1 bit: sameRoster=true (empty)
+                        Packer<bool>.Write(payload, true);
+                    }
                 }
                 payload.ResetPositionAndMode(true);
                 var sender = new PlayerID(9, false);
@@ -345,9 +355,10 @@ namespace PurrNet.Prediction.Tests.Editor
                 void AppendTick(params (PredictedComponentID id, bool repeat, int value)[] entries)
                 {
                     using var block = BitPackerPool.Get();
-                    if (!firstTick && entries.Length > 0)
-                        Packer<bool>.Write(block, false); // roster not kept: ids precede every entry
+                    if (!firstTick)
+                        Packer<bool>.Write(block, false); // roster not kept: count and ids precede every entry
                     firstTick = false;
+                    Packer<PackedUInt>.Write(block, (uint)entries.Length);
                     foreach (var entry in entries)
                     {
                         Packer<PredictedComponentID>.Write(block, entry.id);
@@ -358,10 +369,9 @@ namespace PurrNet.Prediction.Tests.Editor
                         Packer<bool>.Write(block, true);
                         Packer<int>.Write(block, entry.value);
                     }
-                    payload.WriteBits(0, PredictionManager.ViewOffsetBits);
-                    WriteExplicitRelayOffset(payload, 0);
+                    payload.WriteBits(1, 1); // viewOffset same (0)
+                    payload.WriteBits(1, 1); // relayOffset same (0)
                     Packer<PackedUInt>.Write(payload, (uint)block.positionInBits);
-                    Packer<PackedUInt>.Write(payload, (uint)entries.Length);
                     payload.WriteBitsWithoutConsumingIt(block, block.positionInBits);
                 }
             }
@@ -990,15 +1000,14 @@ namespace PurrNet.Prediction.Tests.Editor
             {
                 var result = new List<ParsedUploadTick>();
                 ParsedUploadTick previous = null;
+                uint viewOffset = 0;
                 uint relayOffset = 0;
                 for (uint i = 0; i < tickCount; i++)
                 {
-                    uint viewOffset = (uint)payload.ReadBits((byte)PredictionManager.ViewOffsetBits);
-                    PredictionManager.ReadRelayOffset(payload, ref relayOffset, i == 0);
+                    PredictionManager.ReadViewOffset(payload, ref viewOffset);
+                    PredictionManager.ReadRelayOffset(payload, ref relayOffset);
                     PackedUInt blockBits = default;
                     Packer<PackedUInt>.Read(payload, ref blockBits);
-                    PackedUInt entryCount = default;
-                    Packer<PackedUInt>.Read(payload, ref entryCount);
                     int blockStart = payload.positionInBits;
 
                     var tickBlock = new ParsedUploadTick
@@ -1009,9 +1018,10 @@ namespace PurrNet.Prediction.Tests.Editor
                     };
 
                     // Later ticks state whether they keep the previous tick's roster; a kept
-                    // roster omits ids and may patch an input against its previous payload.
-                    bool keptRoster = i > 0 && entryCount.value > 0 && Packer<bool>.Read(payload);
-                    for (uint e = 0; e < entryCount.value; e++)
+                    // roster omits count & ids and may patch an input against its previous payload.
+                    bool keptRoster = i > 0 && Packer<bool>.Read(payload);
+                    uint entryCount = keptRoster ? (uint)previous.entries.Count : (uint)Packer<PackedUInt>.Read(payload);
+                    for (uint e = 0; e < entryCount; e++)
                     {
                         PredictedComponentID pid = default;
                         if (keptRoster)
@@ -1031,13 +1041,19 @@ namespace PurrNet.Prediction.Tests.Editor
                         else if (patch)
                         {
                             payloadBitLength = previous.entries[(int)e].payloadBitLength;
-                            int bytes = (payloadBitLength - 1) / 8 + 1;
-                            for (int first = 0; first < bytes; first += 8)
+                            int totalChunks = payloadBitLength <= 1 ? payloadBitLength : 1 + ((payloadBitLength - 1 + 7) >> 3);
+                            for (int first = 0; first < totalChunks; first += 8)
                             {
-                                int mask = (int)payload.ReadBits(8);
-                                for (int b = 0; b < Math.Min(8, bytes - first); b++)
-                                    if ((mask & (1 << b)) != 0)
-                                        payload.SkipBits(8);
+                                int groupCount = Math.Min(8, totalChunks - first);
+                                int mask = (int)payload.ReadBits((byte)groupCount);
+                                for (int b = 0; b < groupCount; b++)
+                                {
+                                    if ((mask & (1 << b)) == 0)
+                                        continue;
+                                    int c = first + b;
+                                    int w = c == 0 ? 1 : Math.Min(8, payloadBitLength - (1 + ((c - 1) << 3)));
+                                    payload.SkipBits(w);
+                                }
                             }
                         }
                         else if (!repeat)

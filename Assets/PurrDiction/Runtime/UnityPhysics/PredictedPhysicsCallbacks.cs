@@ -65,7 +65,7 @@ namespace PurrNet.Prediction
 
         private void OnCollisionEnter(Collision other)
         {
-            if (!_eventMask.HasFlag(PhysicsEventMask.CollisionEnter))
+            if ((_eventMask & PhysicsEventMask.CollisionEnter) == 0)
                 return;
 
             if (!predictionManager.isSimulating || predictionManager.isVerifiedAndReplaying)
@@ -76,7 +76,7 @@ namespace PurrNet.Prediction
 
         private void OnCollisionExit(Collision other)
         {
-            if (!_eventMask.HasFlag(PhysicsEventMask.CollisionExit))
+            if ((_eventMask & PhysicsEventMask.CollisionExit) == 0)
                 return;
 
             if (!predictionManager.isSimulating || predictionManager.isVerifiedAndReplaying)
@@ -87,7 +87,7 @@ namespace PurrNet.Prediction
 
         private void OnCollisionStay(Collision other)
         {
-            if (!_eventMask.HasFlag(PhysicsEventMask.CollisionStay))
+            if ((_eventMask & PhysicsEventMask.CollisionStay) == 0)
                 return;
 
             if (!predictionManager.isSimulating || predictionManager.isVerifiedAndReplaying)
@@ -98,7 +98,7 @@ namespace PurrNet.Prediction
 
         private void OnTriggerEnter(Collider other)
         {
-            if (!_eventMask.HasFlag(PhysicsEventMask.TriggerEnter))
+            if ((_eventMask & PhysicsEventMask.TriggerEnter) == 0)
                 return;
 
             if (!predictionManager.isSimulating || predictionManager.isVerifiedAndReplaying)
@@ -109,7 +109,7 @@ namespace PurrNet.Prediction
 
         private void OnTriggerExit(Collider other)
         {
-            if (!_eventMask.HasFlag(PhysicsEventMask.TriggerExit))
+            if ((_eventMask & PhysicsEventMask.TriggerExit) == 0)
                 return;
 
             if (!predictionManager.isSimulating || predictionManager.isVerifiedAndReplaying)
@@ -120,7 +120,7 @@ namespace PurrNet.Prediction
 
         private void OnTriggerStay(Collider other)
         {
-            if (!_eventMask.HasFlag(PhysicsEventMask.TriggerStay))
+            if ((_eventMask & PhysicsEventMask.TriggerStay) == 0)
                 return;
 
             if (!predictionManager.isSimulating || predictionManager.isVerifiedAndReplaying)
@@ -131,7 +131,7 @@ namespace PurrNet.Prediction
 
         private void OnControllerColliderHit(ControllerColliderHit hit)
         {
-            if (!_eventMask.HasFlag(PhysicsEventMask.ControllerColliderHit))
+            if ((_eventMask & PhysicsEventMask.ControllerColliderHit) == 0)
                 return;
 
             if (!predictionManager.isSimulating || predictionManager.isVerifiedAndReplaying)

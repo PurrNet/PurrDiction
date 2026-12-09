@@ -176,6 +176,8 @@ namespace PurrNet.Prediction
             }
         }
 
+        private static ContactPoint2D[] s_contactScratch = new ContactPoint2D[16];
+
         public void RegisterEvent(PhysicsEventType type, PredictedRigidbody2D caller, Collision2D other)
         {
             if (predictionManager && predictionManager.isVerifiedAndReplaying)
@@ -183,23 +185,26 @@ namespace PurrNet.Prediction
 
             if (PredictionManager.TryGetClosestPredictedID(other.gameObject, out var otherId))
             {
-                var state = currentState;
+                ref var state = ref currentState;
+                int contactCount = other.contactCount;
+                if (contactCount > s_contactScratch.Length)
+                    s_contactScratch = new ContactPoint2D[Math.Max(contactCount, s_contactScratch.Length * 2)];
+                int copied = contactCount > 0 ? other.GetContacts(s_contactScratch) : 0;
+
                 var ev = new Physics2DEvent
                 {
                     isTrigger = false,
                     type = type,
                     me = caller.id,
-                    other = otherId
+                    other = otherId,
+                    contacts = DisposableList<Physics2DContactPoint>.Create(copied)
                 };
 
-                ev.contacts = DisposableList<Physics2DContactPoint>.Create(other.contactCount);
-                for (var i = 0; i < other.contactCount; i++)
-                    ev.contacts.Add(new Physics2DContactPoint(other.GetContact(i)));
+                for (var i = 0; i < copied; i++)
+                    ev.contacts.Add(new Physics2DContactPoint(s_contactScratch[i]));
                 state.events.Add(ev);
 
-                if (!predictionManager.isVerifiedAndReplaying)
-                    TriggerEvent(predictionManager, ev);
-                currentState = state;
+                TriggerEvent(predictionManager, ev);
             }
         }
 
@@ -210,7 +215,7 @@ namespace PurrNet.Prediction
 
             if (PredictionManager.TryGetClosestPredictedID(other.gameObject, out var otherId))
             {
-                var state = currentState;
+                ref var state = ref currentState;
                 var ev = new Physics2DEvent
                 {
                     isTrigger = true,
@@ -221,9 +226,7 @@ namespace PurrNet.Prediction
 
                 state.events.Add(ev);
 
-                if (!predictionManager.isVerifiedAndReplaying)
-                    TriggerEvent(predictionManager, ev);
-                currentState = state;
+                TriggerEvent(predictionManager, ev);
             }
         }
 

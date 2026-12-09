@@ -497,17 +497,21 @@ namespace PurrNet.Prediction
         /// this object in. It holds the server's poses, so a lag-compensated query rewinds relayed
         /// colliders on the client exactly as the server does. Called after every applied frame.
         /// </summary>
-        internal void SyncRelayedColliderCapture(PurrNet.Modules.RollbackModule relayedRollback, bool relayed, ulong stateTick)
+        internal bool SyncRelayedColliderCapture(PurrNet.Modules.RollbackModule relayedRollback, bool relayed, ulong stateTick)
         {
-            var rollbacks = RollbackColliders();
-            if (rollbacks == null)
-                return;
-
             if (!relayed)
             {
-                LeaveRelayedRollback();
-                return;
+                if (_relayedRollback != null)
+                    LeaveRelayedRollback();
+                return false;
             }
+
+            var rollbacks = RollbackColliders();
+            if (rollbacks == null)
+                return false;
+
+            if (relayedRollback == null)
+                return true;
 
             if (_relayedRollback != relayedRollback)
             {
@@ -517,6 +521,7 @@ namespace PurrNet.Prediction
             }
 
             ForEachRollbackCollider(rollbacks, relayedRollback, ColliderAction.Capture, stateTick);
+            return true;
         }
 
         internal void LeaveRelayedRollback()
