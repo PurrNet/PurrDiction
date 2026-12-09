@@ -281,7 +281,7 @@ namespace PurrNet.Prediction.Tests.Editor
         }
 
         [Test]
-        public void PredictedRigidbodyAnd2DOmitSleepingVelocitiesAndCompress2D()
+        public void PredictedRigidbodyOmitsSleepingVelocitiesAnd2DStaysBitAccurate()
         {
             var go3d = new GameObject("Rb3DBandwidthProbe");
             var go2d = new GameObject("Rb2DBandwidthProbe");
@@ -295,18 +295,17 @@ namespace PurrNet.Prediction.Tests.Editor
                 Assert.That(rb3d.WriteDeltaStateAndCheckChanged(packer, in sleeping3d, in sleeping3d), Is.False);
                 Assert.That(packer.positionInBits, Is.EqualTo(1));
 
-                var base2d = new UnityRigidbody2DState { linearVelocity = new Vector2(1f, 2f), angularVelocity = 0.5f, bodyType = 0, isSleeping = false };
-                var moved2d = new UnityRigidbody2DState { linearVelocity = new Vector2(1.15f, 1.85f), angularVelocity = 0.5f, bodyType = 0, isSleeping = false };
+                var base2d = new UnityRigidbody2DState { linearVelocity = new Vector2(1.1234567f, 2.7654321f), angularVelocity = 0.5432109f, linearDamping = 0.123456f, bodyType = 0, isSleeping = false };
+                var moved2d = new UnityRigidbody2DState { linearVelocity = new Vector2(1.1500012f, 1.8500034f), angularVelocity = 0.5432198f, linearDamping = 0.123456f, bodyType = 0, isSleeping = false };
                 packer.ResetPositionAndMode(false);
                 Assert.That(rb2d.WriteDeltaStateAndCheckChanged(packer, in base2d, in moved2d), Is.True);
-                int bits2d = packer.positionInBits;
-                // 1 (flags) + 1 (damp) + 1 (lin) + 12 (vx) + 12 (vy) + 1 (ang) = 28 bits (was ~89 bits uncompressed!).
-                Assert.That(bits2d, Is.LessThanOrEqualTo(32));
                 packer.ResetPositionAndMode(true);
                 UnityRigidbody2DState decoded2d = default;
                 rb2d.DecodeDeltaState(packer, in base2d, ref decoded2d);
-                Assert.That(Vector2.Distance(decoded2d.linearVelocity, moved2d.linearVelocity), Is.LessThan(0.002f));
-                Assert.That(decoded2d.angularVelocity, Is.EqualTo(moved2d.angularVelocity).Within(0.002f));
+                Assert.That(BitConverter.SingleToInt32Bits(decoded2d.linearVelocity.x), Is.EqualTo(BitConverter.SingleToInt32Bits(moved2d.linearVelocity.x)));
+                Assert.That(BitConverter.SingleToInt32Bits(decoded2d.linearVelocity.y), Is.EqualTo(BitConverter.SingleToInt32Bits(moved2d.linearVelocity.y)));
+                Assert.That(BitConverter.SingleToInt32Bits(decoded2d.angularVelocity), Is.EqualTo(BitConverter.SingleToInt32Bits(moved2d.angularVelocity)));
+                Assert.That(BitConverter.SingleToInt32Bits(decoded2d.linearDamping), Is.EqualTo(BitConverter.SingleToInt32Bits(moved2d.linearDamping)));
                 Assert.That(decoded2d.bodyType, Is.EqualTo(moved2d.bodyType));
                 Assert.That(decoded2d.isSleeping, Is.EqualTo(moved2d.isSleeping));
             }

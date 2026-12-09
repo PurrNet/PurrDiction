@@ -131,12 +131,11 @@ namespace PurrNet.Prediction.Decoding
 
         public override DecodedIdentityValue ReadFirst(BitPacker packer, PredictedIdentity template)
         {
-            var identity = (PredictedIdentity<STATE>)template;
-            var baseline = identity.DecodeFirstStateBaseline();
+            var baseline = ((PredictedIdentity<STATE>)template).DecodeFirstStateBaseline();
             PredictedIdentityState prediction = default;
             STATE state = default;
             DeltaPacker<PredictedIdentityState>.Read(packer, default, ref prediction);
-            identity.DecodeFirstStateValue(packer, in baseline, ref state);
+            DeltaPacker<STATE>.Read(packer, baseline, ref state);
             return new DecodedIdentityValue(prediction, state);
         }
 

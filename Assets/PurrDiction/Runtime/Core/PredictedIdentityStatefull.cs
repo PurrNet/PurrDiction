@@ -563,17 +563,8 @@ namespace PurrNet.Prediction
 
         internal STATE DecodeFirstStateBaseline() => GetFirstStateBaseline();
 
-        internal void DecodeFirstStateValue(BitPacker packer, in STATE baseline, ref STATE state)
-            => ReadFirstStateValue(packer, in baseline, ref state);
-
         internal void DecodeDeltaState(BitPacker packer, in STATE baseline, ref STATE state)
             => ReadDeltaState(packer, in baseline, ref state);
-
-        internal virtual void WriteFirstStateValue(BitPacker packer, in STATE baseline, in STATE current)
-            => DeltaPacker<STATE>.Write(packer, baseline, current);
-
-        internal virtual void ReadFirstStateValue(BitPacker packer, in STATE baseline, ref STATE state)
-            => DeltaPacker<STATE>.Read(packer, baseline, ref state);
 
         protected virtual void Simulate(ref STATE state, float delta) {}
 
@@ -614,7 +605,7 @@ namespace PurrNet.Prediction
 
             var baseline = GetFirstStateBaseline();
             DeltaPacker<PredictedIdentityState>.Write(packer, default, fullPredictedState.prediction);
-            WriteFirstStateValue(packer, in baseline, in fullPredictedState.state);
+            DeltaPacker<STATE>.Write(packer, baseline, fullPredictedState.state);
             if (!StateLifetime.IsUnset(ref baseline))
                 baseline.Dispose();
         }
@@ -750,7 +741,7 @@ namespace PurrNet.Prediction
 
             var baseline = GetFirstStateBaseline();
             DeltaPacker<PredictedIdentityState>.Read(packer, default, ref prediction);
-            ReadFirstStateValue(packer, in baseline, ref state);
+            DeltaPacker<STATE>.Read(packer, baseline, ref state);
 
             FULL_STATE<STATE> newState = new FULL_STATE<STATE>
             {

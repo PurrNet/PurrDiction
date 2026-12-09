@@ -514,16 +514,6 @@ namespace PurrNet.Prediction
             useGravity = true
         };
 
-        internal override void WriteFirstStateValue(BitPacker packer, in UnityRigidbodyState baseline, in UnityRigidbodyState current)
-        {
-            WriteDeltaStateAndCheckChanged(packer, in baseline, in current);
-        }
-
-        internal override void ReadFirstStateValue(BitPacker packer, in UnityRigidbodyState baseline, ref UnityRigidbodyState state)
-        {
-            ReadDeltaState(packer, in baseline, ref state);
-        }
-
         private static byte PackFlags(in UnityRigidbodyState state)
             => (byte)((state.isKinematic ? 1 : 0) | (state.isSleeping ? 2 : 0) | (state.useGravity ? 4 : 0));
 

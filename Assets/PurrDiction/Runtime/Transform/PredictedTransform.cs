@@ -151,16 +151,6 @@ namespace PurrNet.Prediction
             unityRotation = Quaternion.identity
         };
 
-        internal override void WriteFirstStateValue(BitPacker packer, in PredictedTransformState baseline, in PredictedTransformState current)
-        {
-            WriteDeltaStateAndCheckChanged(packer, in baseline, in current);
-        }
-
-        internal override void ReadFirstStateValue(BitPacker packer, in PredictedTransformState baseline, ref PredictedTransformState state)
-        {
-            ReadDeltaState(packer, in baseline, ref state);
-        }
-
         internal override bool WriteDeltaStateAndCheckChanged(BitPacker packer, in PredictedTransformState baseline, in PredictedTransformState current)
         {
             switch (_floatAccuracy)
