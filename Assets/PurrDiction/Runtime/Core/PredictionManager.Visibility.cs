@@ -1616,7 +1616,8 @@ namespace PurrNet.Prediction
                 read.baselineTick,
                 read.serverTick,
                 false,
-                !read.deferUnityApply);
+                !read.deferUnityApply,
+                read.fullFrame);
         }
 
         void ReadAddressedStateSection(
@@ -1775,7 +1776,9 @@ namespace PurrNet.Prediction
                 read.stateTick,
                 recordBaseline,
                 read.serverTick,
-                read.eventHandlers);
+                read.eventHandlers,
+                true,
+                read.fullFrame);
         }
 
         private ulong _firstInputReadTick;
@@ -1805,19 +1808,37 @@ namespace PurrNet.Prediction
             ulong baselineTick,
             ulong serverTick,
             bool eventHandler,
-            bool applyUnityState = true)
+            bool applyUnityState = true,
+            bool fullFrame = false)
         {
+            bool softCorrected = system.UsesSoftCorrectionTimeline();
             if (fullState)
             {
-                system.RunClearFuture(stateTick);
-                system.RunReadFirstState(stateTick, payload, serverTick);
+                bool wasPreviouslyVerified = system.lastVerifiedTick.HasValue;
+                bool preserveSoftCorrection = !fullFrame && softCorrected && !system.IsSoftCorrectionReplaySimulating();
+                if (!preserveSoftCorrection)
+                    system.RunClearFuture(stateTick);
+                system.RunReadFirstState(stateTick, payload, serverTick, preserveSoftCorrection);
                 if (applyUnityState)
                 {
                     if (ReferenceEquals(system, hierarchy))
                         ApplyPendingRemoteVisibilityDeletes(stateTick);
-                    system.RunRollback(stateTick);
-                    if (hierarchy && hierarchy.WasMaterializedByVerifiedApply(system.id.objectId))
-                        system.RunResetInterpolation();
+                    if (!preserveSoftCorrection)
+                    {
+                        bool resetSoftFullFrame = fullFrame && softCorrected && !system.IsSoftCorrectionReplaySimulating();
+                        if (resetSoftFullFrame)
+                            EnableSoftCorrectionReplaySimulation(system);
+                        system.RunRollback(stateTick);
+                        if (resetSoftFullFrame || (hierarchy && hierarchy.WasMaterializedByVerifiedApply(system.id.objectId)))
+                            system.RunResetInterpolation();
+                        else if (system.PresentsRelayedView(this))
+                        {
+                            if (fullFrame)
+                                system.RunResetInterpolation();
+                            else if (!wasPreviouslyVerified)
+                                system.AlignRelayedViewForFirstVerification(stateTick);
+                        }
+                    }
                     system.lastVerifiedTick = stateTick;
                 }
                 return;
@@ -1830,7 +1851,6 @@ namespace PurrNet.Prediction
                     $"Missing acknowledged state baseline for record {system.id} at tick {baselineTick}.");
             }
 
-            bool softCorrected = system.UsesSoftCorrectionTimeline();
             if (!softCorrected)
                 system.RunClearFuture(stateTick);
             system.RunReadState(

@@ -1078,6 +1078,13 @@ namespace PurrNet.Prediction
 
         internal abstract void ReadFirstState(ulong tick, BitPacker packer, ulong serverTick);
 
+        internal virtual void ReadFirstStateSoft(ulong tick, BitPacker packer, ulong serverTick)
+            => ReadFirstState(tick, packer, serverTick);
+
+        internal virtual bool skipsVerifiedRelayPhysicsStep => false;
+
+        internal virtual void AlignRelayedViewForFirstVerification(ulong stateTick) { }
+
         internal abstract void ReadState(ulong tick, BitPacker packer, ulong baselineTick, ulong serverTick);
 
         internal virtual bool HasUnchangedStateBaseline(ulong baselineTick) => false;

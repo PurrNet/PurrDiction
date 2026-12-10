@@ -52,6 +52,17 @@ namespace PurrNet.Prediction
 
         public ulong anchorTick => _anchorTick;
 
+        /// <summary>
+        /// Moves an empty buffer's anchor to <paramref name="tick"/> while keeping its anchored state.
+        /// </summary>
+        public bool TryReanchorTick(ulong tick)
+        {
+            if (_count != 0)
+                return false;
+            _anchorTick = tick;
+            return true;
+        }
+
         private ref Entry At(int index)
         {
             int slot = _head + index;

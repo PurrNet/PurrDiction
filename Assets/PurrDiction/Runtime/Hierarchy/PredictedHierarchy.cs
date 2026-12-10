@@ -893,10 +893,11 @@ namespace PurrNet.Prediction
 
                 if (rootGo)
                 {
-                    if (!PreservesSoftCorrectionRootPose(
+                    if (!PreservesSoftCorrectionRootPoseForSpawn(
                             rootGo,
                             rootRecord.instanceId,
-                            rootRecord.owner))
+                            rootRecord.owner,
+                            sameSpawn))
                         ApplySpawnPose(rootGo.transform, parentTrs, rootRecord.spawnPosition, rootRecord.spawnRotation);
                     else if (parentTrs)
                         rootGo.transform.SetParent(parentTrs, true);
@@ -1373,12 +1374,19 @@ namespace PurrNet.Prediction
             GameObject instance,
             PredictedObjectID instanceId,
             PlayerID? owner)
+            => PreservesSoftCorrectionRootPoseForSpawn(instance, instanceId, owner, false);
+
+        private bool PreservesSoftCorrectionRootPoseForSpawn(
+            GameObject instance,
+            PredictedObjectID instanceId,
+            PlayerID? owner,
+            bool sameSpawn)
         {
             if (!predictionManager.isReplaying || !instance)
                 return false;
 
             return instance.TryGetComponent(out PredictedTransform predictedTransform) &&
-                   predictedTransform.id.objectId.Equals(instanceId) &&
+                   (sameSpawn || predictedTransform.id.objectId.Equals(instanceId)) &&
                    predictedTransform.owner == owner &&
                    predictedTransform.previousRegisteredEffectivePredictionPolicy == PredictionPolicy.SoftCorrection &&
                    predictedTransform.ResolveEffectivePredictionPolicyForSetup(owner, predictionManager) ==

@@ -142,6 +142,9 @@ namespace PurrNet.Prediction
         protected abstract void WriteFirstState(ulong tick, BitPacker packer);
         internal void ReadFirstStateInternal(ulong tick, BitPacker packer, ulong serverTick) => ReadFirstState(tick, packer, serverTick);
 
+        internal virtual void ReadFirstStateSoftInternal(ulong tick, BitPacker packer, ulong serverTick)
+            => ReadFirstState(tick, packer, serverTick);
+
         /// <summary>
         /// Reads the full initial state of the module.
         /// </summary>

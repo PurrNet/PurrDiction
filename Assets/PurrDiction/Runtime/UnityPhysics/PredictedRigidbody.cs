@@ -229,6 +229,7 @@ namespace PurrNet.Prediction
 
         public override bool controlsTransformPolicy => true;
         public override bool supportsSoftCorrection => true;
+        internal override bool skipsVerifiedRelayPhysicsStep => true;
 
         private void Awake()
         {
@@ -253,7 +254,7 @@ namespace PurrNet.Prediction
 
             if (_replayFrozen)
             {
-                if (predictionManager && predictionManager.isReplaying)
+                if (preservesStateOnSetup && predictionManager && predictionManager.isReplaying)
                     return;
 
                 ClearStaleFreeze();

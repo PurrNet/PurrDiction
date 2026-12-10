@@ -347,11 +347,14 @@ namespace PurrNet.Prediction
             WriteFirstState(tick, packer);
         }
 
-        internal void RunReadFirstState(ulong tick, BitPacker packer, ulong serverTick)
+        internal void RunReadFirstState(ulong tick, BitPacker packer, ulong serverTick, bool preserveSoftCorrection = false)
         {
-            ReadFirstDynamicModuleSnapshot(tick, packer, serverTick);
-            ReadFirstStateModules(tick, packer, serverTick);
-            ReadFirstState(tick, packer, serverTick);
+            ReadFirstDynamicModuleSnapshot(tick, packer, serverTick, preserveSoftCorrection);
+            ReadFirstStateModules(tick, packer, serverTick, preserveSoftCorrection);
+            if (preserveSoftCorrection)
+                ReadFirstStateSoft(tick, packer, serverTick);
+            else
+                ReadFirstState(tick, packer, serverTick);
         }
 
         internal void RunClearFuture(ulong tick)

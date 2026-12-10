@@ -619,7 +619,7 @@ namespace PurrNet.Prediction
             }
         }
 
-        internal void ReadFirstDynamicModuleSnapshot(ulong tick, BitPacker packer, ulong serverTick)
+        internal void ReadFirstDynamicModuleSnapshot(ulong tick, BitPacker packer, ulong serverTick, bool preserveLiveTopology = false)
         {
             ValidateStaticModuleRosterHeader(packer);
 
@@ -630,7 +630,7 @@ namespace PurrNet.Prediction
             {
                 if (_moduleSetVerified != null || HasDynamicModulesOrHistory())
                     StoreEmptyVerifiedModuleSet(serverTick);
-                ApplyEmptyDynamicModuleSnapshot(tick);
+                ApplyEmptyDynamicModuleSnapshot(tick, preserveLiveTopology);
                 return;
             }
 
@@ -640,7 +640,7 @@ namespace PurrNet.Prediction
             StoreVerifiedModuleSet(serverTick, in incoming);
 
             moduleHistory.Write(tick, incoming);
-            ApplyDynamicHashList(incoming);
+            ApplyDynamicModuleSnapshotForRead(tick, incoming, preserveLiveTopology);
         }
 
         private void ApplyEmptyDynamicModuleSnapshot(ulong tick, bool preserveLiveTopology = false)
@@ -1176,11 +1176,21 @@ namespace PurrNet.Prediction
             }
         }
 
-        protected void ReadFirstStateModules(ulong tick, BitPacker packer, ulong serverTick)
+        protected void ReadFirstStateModules(ulong tick, BitPacker packer, ulong serverTick, bool preserveSoftCorrection = false)
         {
-            for (int i = 0; i < _modules.Count; i++)
+            try
             {
-                _modules[i].ReadFirstStateInternal(tick, packer, serverTick);
+                for (int i = 0; i < _modules.Count; i++)
+                {
+                    if (preserveSoftCorrection)
+                        _modules[i].ReadFirstStateSoftInternal(tick, packer, serverTick);
+                    else
+                        _modules[i].ReadFirstStateInternal(tick, packer, serverTick);
+                }
+            }
+            finally
+            {
+                EndSoftCorrectionDynamicModuleRead();
             }
         }
 

@@ -81,7 +81,7 @@ namespace PurrNet.Prediction
 
         // Applying the verified frame for server tick S simulates S, so a relayed identity then
         // holds the state entering S + 1: the tick a predicted latch of that state would carry.
-        private static ulong RelayedStateTick(ulong verifiedTick) => verifiedTick + 1;
+        internal static ulong RelayedStateTick(ulong verifiedTick) => verifiedTick + 1;
 
         /// <summary>
         /// Stamp for a relayed identity's view sample: the tick of the verified state it shows,

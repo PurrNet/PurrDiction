@@ -45,7 +45,12 @@ namespace PurrNet.Prediction
 
         private ulong _viewSpawnTick;
 
-        private ulong viewTeleportTick => predictionManager ? predictionManager.localTickInContext : 0;
+        protected ulong viewSpawnTick => _viewSpawnTick;
+
+        protected virtual ulong GetViewTeleportTick(PredictionManager world)
+            => world.localTickInContext;
+
+        private ulong viewTeleportTick => predictionManager ? GetViewTeleportTick(predictionManager) : 0;
 
         // Codegen enables this for ordinary value states; mutable containers stay uncached.
         protected virtual bool SupportsStateDeltaCaching() => false;
@@ -169,12 +174,12 @@ namespace PurrNet.Prediction
             {
                 _interpolatedState?.Teleport(0, default);
                 _interpolatedState = PredictionManager.CreateViewBuffer(
-                    FULLInterpolate, world.localTickInContext, fullPredictedState.DeepCopy(), world.tickRate);
+                    FULLInterpolate, GetViewTeleportTick(world), fullPredictedState.DeepCopy(), world.tickRate);
                 RestartedView(world);
             }
             else if (!preserveInterpolation)
             {
-                _interpolatedState.Teleport(world.localTickInContext, fullPredictedState.DeepCopy());
+                _interpolatedState.Teleport(GetViewTeleportTick(world), fullPredictedState.DeepCopy());
                 RestartedView(world);
             }
 
@@ -292,6 +297,7 @@ namespace PurrNet.Prediction
             base.PromoteToServer(world);
             _liveVerifiedThroughTick = 0;
             _relayViewVerifiedTick = 0;
+            _viewOnRelayTimeline = false;
 
             if (tickModule == null)
                 return;
@@ -422,7 +428,7 @@ namespace PurrNet.Prediction
             {
                 if (managerAlive && PresentsRelayedView(manager))
                 {
-                    if (!manager.TryStampRelayedView(ref _relayViewVerifiedTick, out var stamp))
+                    if (!lastVerifiedTick.HasValue || !manager.TryStampRelayedView(ref _relayViewVerifiedTick, out var stamp))
                         return;
                     StoreRelayedViewLatch(stamp, fullPredictedState.DeepCopy());
                     return;
@@ -473,7 +479,7 @@ namespace PurrNet.Prediction
 
         private void LatchRelayedView(PredictionManager manager, FULL_STATE<STATE> copy)
         {
-            if (!manager.TryStampRelayedView(ref _relayViewVerifiedTick, out var stamp))
+            if (!lastVerifiedTick.HasValue || !manager.TryStampRelayedView(ref _relayViewVerifiedTick, out var stamp))
             {
                 copy.Dispose();
                 return;
@@ -511,6 +517,25 @@ namespace PurrNet.Prediction
 
         protected virtual void ModifyRollbackViewState(ref STATE state, float delta, bool accumulateError) { }
 
+        internal override void AlignRelayedViewForFirstVerification(ulong stateTick)
+        {
+            var manager = predictionManager;
+            if (!manager || !PresentsRelayedView(manager))
+                return;
+
+            if (CanBridgePredictedRelaySpawn(manager, stateTick) &&
+                _interpolatedState != null &&
+                _interpolatedState.TryReanchorTick(stateTick))
+            {
+                return;
+            }
+
+            RunResetInterpolation();
+        }
+
+        protected virtual bool CanBridgePredictedRelaySpawn(PredictionManager manager, ulong stateTick)
+            => false;
+
         private void ClearViewLatch()
         {
             if (_hasViewState)
@@ -518,6 +543,7 @@ namespace PurrNet.Prediction
             _viewState = default;
             _hasViewState = false;
             _relayViewVerifiedTick = 0;
+            _viewOnRelayTimeline = false;
         }
 
         /// <summary>
@@ -736,6 +762,19 @@ namespace PurrNet.Prediction
 
         internal override void ReadFirstState(ulong tick, BitPacker packer, ulong serverTick)
         {
+            var newState = DecodeFirstState(packer);
+            StoreReceivedVerified(serverTick, ref newState);
+            WriteOwnedAuthoritativeState(tick, newState);
+        }
+
+        internal override void ReadFirstStateSoft(ulong tick, BitPacker packer, ulong serverTick)
+        {
+            var newState = DecodeFirstState(packer);
+            ApplyVerifiedState(tick, serverTick, ref newState);
+        }
+
+        private FULL_STATE<STATE> DecodeFirstState(BitPacker packer)
+        {
             PredictedIdentityState prediction = default;
             STATE state = default;
 
@@ -743,13 +782,11 @@ namespace PurrNet.Prediction
             DeltaPacker<PredictedIdentityState>.Read(packer, default, ref prediction);
             DeltaPacker<STATE>.Read(packer, baseline, ref state);
 
-            FULL_STATE<STATE> newState = new FULL_STATE<STATE>
+            return new FULL_STATE<STATE>
             {
                 state = state,
                 prediction = prediction
             };
-            StoreReceivedVerified(serverTick, ref newState);
-            WriteOwnedAuthoritativeState(tick, newState);
         }
 
         internal override bool WriteCurrentState(PlayerID target, BitPacker packer, ulong baselineTick)

@@ -50,6 +50,21 @@ namespace PurrNet.Prediction
 
         public override bool supportsSoftCorrection => true;
 
+        private bool SkipsVerifiedRelayPhysicsStep(PredictionManager world)
+            => PresentsRelayedView(world) &&
+               TryGetTransformPolicyOwner(out var policyOwner) &&
+               policyOwner.skipsVerifiedRelayPhysicsStep;
+
+        protected override ulong GetViewTeleportTick(PredictionManager world)
+            => world.isVerified && SkipsVerifiedRelayPhysicsStep(world)
+                ? PredictionManager.RelayedStateTick(world.localTickInContext)
+                : world.localTickInContext;
+
+        protected override bool CanBridgePredictedRelaySpawn(PredictionManager manager, ulong stateTick)
+            => stateTick > 0 &&
+               viewSpawnTick == stateTick - 1 &&
+               SkipsVerifiedRelayPhysicsStep(manager);
+
         [NonSerialized, UsedImplicitly]
         public bool updateGraphics = true;
 

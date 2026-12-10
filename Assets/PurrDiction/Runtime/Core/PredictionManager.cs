@@ -1058,7 +1058,7 @@ namespace PurrNet.Prediction
                     bool sameLogicalObject = !component.isFreshSpawn &&
                                              (sameId || sameSpawn) &&
                                              component.owner == owner;
-                    bool preserveState = !reset && sameLogicalObject && sameId;
+                    bool preserveState = !reset && sameLogicalObject;
                     bool recycledForNewId = !reset && !component.isFreshSpawn && !sameLogicalObject;
                     var incomingPolicy = component.ResolveEffectivePredictionPolicyForSetup(owner, this);
                     bool preserveSoftState = preserveState &&
@@ -3488,6 +3488,9 @@ namespace PurrNet.Prediction
 
                     MaybeSendDesyncReport(frame.serverTick);
 
+                    if (_deltas.Count > 0)
+                        LatchRelayedViews();
+
                     applied = true;
                     isVerified = false;
                 }
@@ -3649,6 +3652,32 @@ namespace PurrNet.Prediction
         {
             system.OnReplayStart();
             _replayFrozenSystems.Add(system);
+        }
+
+        private void EnableSoftCorrectionReplaySimulation(PredictedIdentity system)
+        {
+            for (var i = _replayFrozenSystems.Count - 1; i >= 0; i--)
+            {
+                if (_replayFrozenSystems[i] == system)
+                    _replayFrozenSystems.RemoveAt(i);
+            }
+
+            system.OnReplayEnd();
+            if (!system.IsSoftCorrectionReplaySimulating())
+            {
+                system.SetSoftCorrectionReplaySimulation(true);
+                ++_softCorrectionReplaySimulatingCount;
+            }
+        }
+
+        private void LatchRelayedViews()
+        {
+            for (var i = 0; i < _systemsCount; i++)
+            {
+                var system = _systems[i];
+                if (system.PresentsRelayedView(this))
+                    system.RunUpdateRollbackInterpolation(tickDelta, false);
+            }
         }
 
         internal void HandlePredictionPolicyChanged(

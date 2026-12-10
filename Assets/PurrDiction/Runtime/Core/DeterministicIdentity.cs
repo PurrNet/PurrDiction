@@ -148,6 +148,7 @@ namespace PurrNet.Prediction
             _viewState?.Dispose();
             _viewState = null;
             _relayViewVerifiedTick = 0;
+            _viewOnRelayTimeline = false;
 
             _interpolatedState?.Teleport(viewTeleportTick, default);
             _stateHistory?.Clear();
@@ -222,6 +223,8 @@ namespace PurrNet.Prediction
             _viewState?.Dispose();
             _viewState = null;
             _relayViewVerifiedTick = 0;
+            _viewOnRelayTimeline = false;
+            _viewSpawnTick = world.localTickInContext;
 
             _stateHistory?.Clear();
             if (!HasStateHistoryFor(world))
@@ -233,6 +236,7 @@ namespace PurrNet.Prediction
         {
             base.PromoteToServer(world);
             _relayViewVerifiedTick = 0;
+            _viewOnRelayTimeline = false;
 
             if (tickModule == null)
                 return;
@@ -309,6 +313,7 @@ namespace PurrNet.Prediction
         // Verified tick of the last relayed view sample, and whether the view is on that timeline.
         private ulong _relayViewVerifiedTick;
         private bool _viewOnRelayTimeline;
+        private ulong _viewSpawnTick;
 
         public override void UpdateRollbackInterpolationState(float delta, bool accumulateError)
         {
@@ -344,7 +349,8 @@ namespace PurrNet.Prediction
         // See PredictedIdentity<STATE>.LatchRelayedView.
         private void LatchRelayedView(PredictionManager manager, FULL_STATE<STATE> copy)
         {
-            if (!manager.TryStampRelayedView(ref _relayViewVerifiedTick, out var stamp))
+            if ((!lastVerifiedTick.HasValue && _viewSpawnTick > manager.verifiedServerTick) ||
+                !manager.TryStampRelayedView(ref _relayViewVerifiedTick, out var stamp))
             {
                 copy.Dispose();
                 return;

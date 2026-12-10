@@ -143,6 +143,7 @@ namespace PurrNet.Prediction
             _verifiedHistoryIndex = -1;
             _liveVerifiedThroughTick = 0;
             _relayViewVerifiedTick = 0;
+            _viewOnRelayTimeline = false;
         }
 
         protected override void Setup(PredictedIdentity parent, PredictionManager world)
@@ -166,6 +167,7 @@ namespace PurrNet.Prediction
             _viewState?.Dispose();
             _viewState = null;
             _relayViewVerifiedTick = 0;
+            _viewOnRelayTimeline = false;
 
             _interpolatedState?.Teleport(viewTeleportTick, fullPredictedState.DeepCopy());
         }
@@ -248,7 +250,8 @@ namespace PurrNet.Prediction
         // See PredictedIdentity<STATE>.LatchRelayedView.
         private void LatchRelayedView(PredictionManager manager, MODULE_STATE<TState> copy)
         {
-            if (!manager.TryStampRelayedView(ref _relayViewVerifiedTick, out var stamp))
+            if ((!identity.lastVerifiedTick.HasValue && !identity.isDeterministic) ||
+                !manager.TryStampRelayedView(ref _relayViewVerifiedTick, out var stamp))
             {
                 copy.Dispose();
                 return;
@@ -441,10 +444,7 @@ namespace PurrNet.Prediction
 
         protected override void ReadFirstState(ulong tick, BitPacker packer, ulong serverTick)
         {
-            MODULE_STATE<TState> newState = default;
-            var baseline = GetFirstStateBaseline();
-            DeltaPacker<ModulePredictedState>.Read(packer, default, ref newState.prediction);
-            DeltaPacker<TState>.Read(packer, baseline, ref newState.state);
+            var newState = DecodeFirstState(packer);
             StoreReceivedVerified(serverTick, ref newState);
             // Before its first state arrives, a client's module state is still default and owns nothing.
             if (!StateLifetime.IsUnset(ref fullPredictedState.state))
@@ -453,6 +453,21 @@ namespace PurrNet.Prediction
             fullPredictedState = newState;
             _history.PruneByTickWindow(tick);
             _history.Write(tick, fullPredictedState.DeepCopy());
+        }
+
+        internal override void ReadFirstStateSoftInternal(ulong tick, BitPacker packer, ulong serverTick)
+        {
+            var newState = DecodeFirstState(packer);
+            ApplyVerifiedState(tick, serverTick, ref newState);
+        }
+
+        private MODULE_STATE<TState> DecodeFirstState(BitPacker packer)
+        {
+            MODULE_STATE<TState> newState = default;
+            var baseline = GetFirstStateBaseline();
+            DeltaPacker<ModulePredictedState>.Read(packer, default, ref newState.prediction);
+            DeltaPacker<TState>.Read(packer, baseline, ref newState.state);
+            return newState;
         }
 
         protected override void ClearFuture(ulong tick)
@@ -478,6 +493,7 @@ namespace PurrNet.Prediction
             _viewState?.Dispose();
             _viewState = null;
             _relayViewVerifiedTick = 0;
+            _viewOnRelayTimeline = false;
             _interpolatedState?.Teleport(viewTeleportTick, default);
             _verifiedHistory = null;
             _verifiedHistoryIndex = -1;
