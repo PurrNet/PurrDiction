@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.UIElements;
@@ -38,6 +39,8 @@ namespace PurrNet.Prediction.Editor
         static readonly string[] _defaultOverridePropsWithoutScript = { "_predictionPolicySource", "_predictionPolicy" };
         static readonly string[] _defaultOverridePropsWithDesyncWithoutScript = { "_predictionPolicySource", "_predictionPolicy", "_desyncPolicy" };
 
+        private static readonly EventCallback<ChangeEvent<Enum>, (Foldout foldout, SerializedProperty source, SerializedProperty desync)> onOverrideDefaultChanged = OnOverrideDefaultChanged;
+
         public override VisualElement CreateInspectorGUI()
         {
             var inspector = EditorAttributesIntegration.CreateInspectorGUI(
@@ -53,27 +56,107 @@ namespace PurrNet.Prediction.Editor
                 InspectorElement.FillDefaultInspector(inspector, serializedObject, this, excludeProperties);
             }
 
-            var extrasOld = new IMGUIContainer(() =>
-            {
-                if (!this || !target)
-                    return;
-
-                serializedObject.UpdateIfRequiredOrScript();
-                var source = serializedObject.FindProperty("_predictionPolicySource");
-                var policy = serializedObject.FindProperty("_predictionPolicy");
-                if (source != null && policy != null)
-                    DrawOverrideDefaults(source, policy, serializedObject.FindProperty("_desyncPolicy"));
-
-                serializedObject.ApplyModifiedProperties();
-            });
-            inspector.Add(extrasOld);
+            var source = serializedObject.FindProperty("_predictionPolicySource");
+            var policy = serializedObject.FindProperty("_predictionPolicy");
+            CreateOverrideDefaults(inspector, source, policy, serializedObject.FindProperty("_desyncPolicy"));
 
             var extras = CreateInspectorExtras();
             if (extras != null)
                 inspector.Add(extras);
 
-            extrasOld.schedule.Execute(extrasOld.MarkDirtyRepaint).Every(100);
             return inspector;
+        }
+
+        private static void CreateOverrideDefaults(VisualElement root, SerializedProperty source, SerializedProperty policy, SerializedProperty desync)
+        {
+            if (source == null || policy == null)
+            {
+                return;
+            }
+
+            Foldout foldout = new Foldout
+            {
+                value = overridesVisible
+            };
+
+            EnumField sourceField = new EnumField("Prediction Policy Source")
+            {
+                bindingPath = source.propertyPath
+            };
+
+            EnumField policyField = new EnumField("Prediction Policy")
+            {
+                bindingPath = policy.propertyPath
+            };
+
+            sourceField.AddToClassList(EnumField.alignedFieldUssClassName);
+            policyField.AddToClassList(EnumField.alignedFieldUssClassName);
+
+            foldout.Add(sourceField);
+            foldout.Add(policyField);
+
+            (Foldout foldout, SerializedProperty source, SerializedProperty desync) args = (foldout, source, desync);
+
+            sourceField.RegisterCallback(onOverrideDefaultChanged, args);
+            policyField.RegisterCallback(onOverrideDefaultChanged, args);
+
+            if (desync != null)
+            {
+                EnumField desyncField = new EnumField("Desync Policy")
+                {
+                    bindingPath = desync.propertyPath
+                };
+
+                desyncField.AddToClassList(EnumField.alignedFieldUssClassName);
+
+                foldout.Add(desyncField);
+
+                desyncField.RegisterCallback(onOverrideDefaultChanged, args);
+            }
+
+            foldout.RegisterCallback<ChangeEvent<bool>>(evt =>
+            {
+                // Makes sure only this foldout is being interacted with.
+                // Otherwise, children can trigger this callback.
+                if (evt.currentTarget == evt.target)
+                {
+                    overridesVisible = evt.newValue;
+                }
+            });
+
+            UpdateOverrideDefaultsLabel(foldout, source, desync);
+
+            root.Add(foldout);
+        }
+
+        private static void OnOverrideDefaultChanged(ChangeEvent<Enum> evt, (Foldout foldout, SerializedProperty source, SerializedProperty desync) args)
+        {
+            UpdateOverrideDefaultsLabel(args.foldout, args.source, args.desync);
+        }
+
+        private static void UpdateOverrideDefaultsLabel(Foldout foldout, SerializedProperty source, SerializedProperty desync)
+        {
+            string label = "Override Defaults";
+
+            bool sourceMixed = source.hasMultipleDifferentValues;
+            bool sourceOverridden = source.enumValueIndex == (int) PredictionPolicySource.OverrideScope;
+            bool desyncMixed = desync != null && desync.hasMultipleDifferentValues;
+            bool desyncOverridden = desync != null && desync.enumValueIndex != 0;
+
+            if (sourceMixed || sourceOverridden || desyncMixed || desyncOverridden)
+            {
+                label += " (";
+                label += sourceMixed ? "P*" : sourceOverridden ? "P" : string.Empty;
+                if ((sourceMixed || sourceOverridden) && (desyncMixed || desyncOverridden))
+                {
+                    label += ",";
+                }
+
+                label += desyncMixed ? "D*" : desyncOverridden ? "D" : string.Empty;
+                label += ")";
+            }
+
+            foldout.text = label;
         }
 
         protected virtual VisualElement CreateInspectorExtras()
