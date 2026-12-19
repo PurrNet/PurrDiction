@@ -1,0 +1,22 @@
+.purrdiction-error-box {
+    background-color: rgba(255, 0, 0, 0.1);
+    align-items: stretch;
+}
+
+.purrdiction-error-box-header {
+    margin-bottom: 2px;
+}
+
+.purrdiction-error-box >> ObjectField {
+    margin-left: 0;
+    margin-right: 0;
+    margin-bottom: 1px;
+}
+
+.purrdiction-error-box >> ObjectField.unity-disabled {
+    opacity: 0.9;
+}
+
+.purrdiction-error-box >> ObjectField >> ObjectFieldSelector {
+    display: none;
+}

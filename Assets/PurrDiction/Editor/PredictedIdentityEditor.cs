@@ -16,9 +16,14 @@ namespace PurrNet.Prediction.Editor
 #elif ODIN_INSPECTOR
     public class PredictedIdentityEditor : Sirenix.OdinInspector.Editor.OdinEditor
 #else
-    public class PredictedIdentityEditor : UnityEditor.Editor
+    public partial class PredictedIdentityEditor : UnityEditor.Editor
 #endif
     {
+#if UNITY_6000_5_OR_NEWER
+        [NoAutoStaticsCleanup]
+#endif
+        private static StyleSheet style = null;
+
 #if UNITY_6000_5_OR_NEWER
         [NoAutoStaticsCleanup]
 #endif
@@ -48,6 +53,27 @@ namespace PurrNet.Prediction.Editor
         [NoAutoStaticsCleanup]
 #endif
         private static readonly EventCallback<SerializedPropertyChangeEvent, (Foldout foldout, SerializedProperty source, SerializedProperty desync)> onOverrideDefaultChanged = OnOverrideDefaultChanged;
+        
+#if UNITY_6000_5_OR_NEWER
+        [OnCodeDeinitializing]
+#endif
+        private static void OnCodeDeinitializing()
+        {
+            style = null;
+        }
+
+        protected static StyleSheet Style
+        {
+            get
+            {
+                if (style == null)
+                {
+                    style = AssetDatabase.LoadAssetAtPath<StyleSheet>("Packages/dev.purrnet.purrdiction/Editor/UI/Styles/PurrDiction.uss");
+                }
+                
+                return style;
+            }
+        }
 
         public override VisualElement CreateInspectorGUI()
         {
@@ -71,6 +97,11 @@ namespace PurrNet.Prediction.Editor
             var extras = CreateInspectorExtras();
             if (extras != null)
                 inspector.Add(extras);
+
+            if (Style != null)
+            {
+                inspector.styleSheets.Add(Style);
+            }
 
             return inspector;
         }
