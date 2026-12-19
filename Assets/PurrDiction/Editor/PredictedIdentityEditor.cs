@@ -1,9 +1,11 @@
-using System;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.UIElements;
+#if UNITY_6000_5_OR_NEWER
+using Unity.Scripting.LifecycleManagement;
+#endif
 
 namespace PurrNet.Prediction.Editor
 {
@@ -17,6 +19,9 @@ namespace PurrNet.Prediction.Editor
     public class PredictedIdentityEditor : UnityEditor.Editor
 #endif
     {
+#if UNITY_6000_5_OR_NEWER
+        [NoAutoStaticsCleanup]
+#endif
         static GUIStyle _box;
 
         const string OverridesVisibleKey = "PurrDiction.PredictedIdentityEditor.OverridesVisible";
@@ -39,6 +44,9 @@ namespace PurrNet.Prediction.Editor
         static readonly string[] _defaultOverridePropsWithoutScript = { "_predictionPolicySource", "_predictionPolicy" };
         static readonly string[] _defaultOverridePropsWithDesyncWithoutScript = { "_predictionPolicySource", "_predictionPolicy", "_desyncPolicy" };
 
+#if UNITY_6000_5_OR_NEWER
+        [NoAutoStaticsCleanup]
+#endif
         private static readonly EventCallback<SerializedPropertyChangeEvent, (Foldout foldout, SerializedProperty source, SerializedProperty desync)> onOverrideDefaultChanged = OnOverrideDefaultChanged;
 
         public override VisualElement CreateInspectorGUI()
