@@ -168,6 +168,8 @@ namespace PurrNet.Prediction.Editor
 
             root.Add(header);
 
+            bool isUnsafe = false;
+
             for (int i = 0; i < targets.Length; i++)
             {
                 if (!targets[i] || targets[i] is not PredictedIdentity predictedIdentity)
@@ -259,11 +261,18 @@ namespace PurrNet.Prediction.Editor
 
                 CreatePredictedModules(predictedIdentity, root);
 
-                if (predictedIdentity.GetType().GetCustomAttributes(typeof(PredictionUnsafeAttribute), true).Length > 0)
+                // Check for any types marked as unsafe.
+                // No need to check other types if they are unsafe if one is already marked as unsafe.
+                if (!isUnsafe && predictedIdentity.GetType().GetCustomAttributes(typeof(PredictionUnsafeAttribute), true).Length > 0)
                 {
-                    root.Add(new HelpBox("This identity is marked as PredictionUnsafe, which means use at your own risk.\n" +
-                                         "It may not behave as expected or works against prediction.", HelpBoxMessageType.Warning));
+                    isUnsafe = true;
                 }
+            }
+
+            if (isUnsafe)
+            {
+                root.Add(new HelpBox("This identity is marked as PredictionUnsafe, which means use at your own risk.\n" +
+                                     "It may not behave as expected or works against prediction.", HelpBoxMessageType.Warning));
             }
 
             return root;
@@ -488,6 +497,8 @@ namespace PurrNet.Prediction.Editor
                 alignment = TextAnchor.UpperLeft
             };
 
+            bool isUnsafe = false;
+
             for (int i = 0; i < targets.Length; i++)
             {
                 if (!targets[i] || targets[i] is not PredictedIdentity predictedIdentity)
@@ -543,12 +554,17 @@ namespace PurrNet.Prediction.Editor
 
                 DrawPredictedModules(predictedIdentity);
 
-                if (predictedIdentity.GetType().GetCustomAttributes(typeof(PredictionUnsafeAttribute), true).Length > 0)
+                if (!isUnsafe && predictedIdentity.GetType().GetCustomAttributes(typeof(PredictionUnsafeAttribute), true).Length > 0)
                 {
-                    EditorGUILayout.HelpBox("This identity is marked as PredictionUnsafe, which means use at your own risk.\n" +
-                                            "It may not behave as expected or works against prediction.",
-                        MessageType.Warning);
+                    isUnsafe = true;
                 }
+            }
+
+            if (isUnsafe)
+            {
+                EditorGUILayout.HelpBox("This identity is marked as PredictionUnsafe, which means use at your own risk.\n" +
+                                        "It may not behave as expected or works against prediction.",
+                    MessageType.Warning);
             }
         }
 
