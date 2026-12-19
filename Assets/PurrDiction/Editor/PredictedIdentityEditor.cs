@@ -39,7 +39,7 @@ namespace PurrNet.Prediction.Editor
         static readonly string[] _defaultOverridePropsWithoutScript = { "_predictionPolicySource", "_predictionPolicy" };
         static readonly string[] _defaultOverridePropsWithDesyncWithoutScript = { "_predictionPolicySource", "_predictionPolicy", "_desyncPolicy" };
 
-        private static readonly EventCallback<ChangeEvent<Enum>, (Foldout foldout, SerializedProperty source, SerializedProperty desync)> onOverrideDefaultChanged = OnOverrideDefaultChanged;
+        private static readonly EventCallback<SerializedPropertyChangeEvent, (Foldout foldout, SerializedProperty source, SerializedProperty desync)> onOverrideDefaultChanged = OnOverrideDefaultChanged;
 
         public override VisualElement CreateInspectorGUI()
         {
@@ -79,18 +79,9 @@ namespace PurrNet.Prediction.Editor
                 value = overridesVisible
             };
 
-            EnumField sourceField = new EnumField("Prediction Policy Source")
-            {
-                bindingPath = source.propertyPath
-            };
+            PropertyField sourceField = new PropertyField(source, "Prediction Policy Source");
 
-            EnumField policyField = new EnumField("Prediction Policy")
-            {
-                bindingPath = policy.propertyPath
-            };
-
-            sourceField.AddToClassList(EnumField.alignedFieldUssClassName);
-            policyField.AddToClassList(EnumField.alignedFieldUssClassName);
+            PropertyField policyField = new PropertyField(policy, "Prediction Policy");
 
             foldout.Add(sourceField);
             foldout.Add(policyField);
@@ -102,12 +93,7 @@ namespace PurrNet.Prediction.Editor
 
             if (desync != null)
             {
-                EnumField desyncField = new EnumField("Desync Policy")
-                {
-                    bindingPath = desync.propertyPath
-                };
-
-                desyncField.AddToClassList(EnumField.alignedFieldUssClassName);
+                PropertyField desyncField = new PropertyField(desync, "Desync Policy");
 
                 foldout.Add(desyncField);
 
@@ -129,7 +115,7 @@ namespace PurrNet.Prediction.Editor
             root.Add(foldout);
         }
 
-        private static void OnOverrideDefaultChanged(ChangeEvent<Enum> evt, (Foldout foldout, SerializedProperty source, SerializedProperty desync) args)
+        private static void OnOverrideDefaultChanged(SerializedPropertyChangeEvent evt, (Foldout foldout, SerializedProperty source, SerializedProperty desync) args)
         {
             UpdateOverrideDefaultsLabel(args.foldout, args.source, args.desync);
         }

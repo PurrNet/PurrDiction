@@ -1,5 +1,6 @@
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace PurrNet.Prediction.Editor
 {
@@ -133,13 +134,41 @@ namespace PurrNet.Prediction.Editor
     {
         public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
         {
-            bool locked = Application.isPlaying && property.serializedObject.targetObject is PredictedIdentity;
-            var content = locked
-                ? new GUIContent(label.text, "Locked during play mode. Change the source through predictionPolicySource, SetPredictionPolicyOverride, or UsePredictionPolicyScope.")
-                : label;
+            bool locked = IsLocked(property);
+            var content = GetContent(locked, label);
 
             using (new EditorGUI.DisabledScope(locked))
                 EditorGUI.PropertyField(position, property, content);
+        }
+
+        public override VisualElement CreatePropertyGUI(SerializedProperty property)
+        {
+            bool locked = IsLocked(property);
+            GUIContent content = GetContent(locked, new GUIContent(preferredLabel, property.tooltip));
+
+            EnumField field = new EnumField(content.text)
+            {
+                bindingPath = property.propertyPath,
+                tooltip = content.tooltip
+            };
+
+            field.AddToClassList(EnumField.alignedFieldUssClassName);
+            field.SetEnabled(!locked);
+
+            return field;
+        }
+
+        private static bool IsLocked(SerializedProperty property)
+        {
+            return Application.isPlaying && property.serializedObject.targetObject is PredictedIdentity;
+        }
+
+        private static GUIContent GetContent(bool locked, GUIContent existing)
+        {
+            return locked
+                ? new GUIContent(existing.text,
+                    "Locked during play mode. Change the source through predictionPolicySource, SetPredictionPolicyOverride, or UsePredictionPolicyScope.")
+                : existing;
         }
     }
 }
