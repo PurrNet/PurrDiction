@@ -117,6 +117,16 @@ namespace Purrdiction.Codegen
                                     continue;
                                 }
 
+                                if (!method.HasBody)
+                                {
+                                    messages.Add(new DiagnosticMessage
+                                    {
+                                        DiagnosticType = DiagnosticType.Error,
+                                        MessageData = $"[<b>{method.FullName}</b>] SimulationOnly attribute can't be used on abstract or extern methods, put it on the overriding implementations instead",
+                                    });
+                                    continue;
+                                }
+
                                 ProcessMethod(method, module);
                             }
                         }
