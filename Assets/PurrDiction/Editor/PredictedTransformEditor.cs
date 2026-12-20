@@ -1,258 +1,170 @@
-#nullable enable
-
-using System;
 using System.Collections.Generic;
+using PurrNet.Pooling;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
-using UnityEngine.Assertions;
-using UnityEngine.Pool;
 using UnityEngine.UIElements;
-using Object = UnityEngine.Object;
-#if UNITY_6000_5_OR_NEWER
-using Unity.Scripting.LifecycleManagement;
-#endif
 
 namespace PurrNet.Prediction.Editor
 {
     [CanEditMultipleObjects]
     [CustomEditor(typeof(PredictedTransform), true)]
-#if UNITY_6000_5_OR_NEWER
-    [NoAutoStaticsCleanup]
-#endif
     public class PredictedTransformEditor : PredictedIdentityEditor
     {
-        private static readonly Func<VisualElement> makeItem = MakeItem;
-        private static readonly Action<VisualElement, int> bindItem = BindItem;
-
-        private List<VisualElement?>? invalidComponentBoxes;
-        private static readonly EventCallback<DetachFromPanelEvent, List<Object>> onObjectListDetached = (_, args) => { ListPool<Object>.Release(args); };
-
-        private void OnEnable()
-        {
-            Undo.undoRedoPerformed += OnUndoPerformed;
-            invalidComponentBoxes = ListPool<VisualElement?>.Get();
-        }
+        const string InvalidComponentsTitle = "Graphical object contains potentially invalid components";
 
         /// <inheritdoc />
-        protected override void OnDisable()
+        protected override VisualElement CreateInspectorExtras()
         {
-            base.OnDisable();
-            Undo.undoRedoPerformed -= OnUndoPerformed;
-            ListPool<VisualElement?>.Release(invalidComponentBoxes);
-        }
-
-        private void OnUndoPerformed()
-        {
-            if (invalidComponentBoxes == null)
-            {
-                return;
-            }
-
-            Assert.AreEqual(targets.Length, invalidComponentBoxes.Count, "There should be the same amount of invalid component boxes as there are targets.");
-
-            for (int i = 0; i < invalidComponentBoxes.Count; i++)
-            {
-                // The box may be null because nulls are added to the list in order to keep the count the same as the number of targets.
-                VisualElement? box = invalidComponentBoxes[i];
-
-                if (box == null)
-                {
-                    continue;
-                }
-
-                ListView? listView = box.Q<ListView>();
-                if (listView == null)
-                {
-                    continue;
-                }
-
-                List<Object> list = (List<Object>) listView.itemsSource;
-
-                GetInvalidComponents(list, targets[i]);
-
-                listView.RefreshItems();
-
-                box.style.display = list.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
-            }
-        }
-
-        private static void GetInvalidComponents(List<Object> list, Object target)
-        {
-            list.Clear();
-            if (target == null || target is not PredictedTransform predictedTransform)
-            {
-                return;
-            }
-
-            Transform graphics = predictedTransform.graphics;
-
-            if (graphics == null)
-            {
-                return;
-            }
-
-            using (ListPool<Collider>.Get(out List<Collider> colliders))
-            using (ListPool<Rigidbody>.Get(out List<Rigidbody> rigidbodies))
-            using (ListPool<PredictedIdentity>.Get(out List<PredictedIdentity> identities))
-            {
-                graphics.GetComponentsInChildren(true, colliders);
-                graphics.GetComponentsInChildren(true, rigidbodies);
-                graphics.GetComponentsInChildren(true, identities);
-
-                list.AddRange(identities);
-                list.AddRange(colliders);
-                list.AddRange(rigidbodies);
-            }
-        }
-
-        /// <inheritdoc />
-        protected override VisualElement? CreateInspectorExtras()
-        {
-            VisualElement? root = base.CreateInspectorExtras();
+            var root = base.CreateInspectorExtras();
 
             for (int i = 0; i < targets.Length; i++)
             {
-                if (targets[i] == null || targets[i] is not PredictedTransform predictedTransform)
-                {
-                    // Add null just to keep the count same as targets.
-                    invalidComponentBoxes?.Add(null);
-                    continue;
-                }
-
-                Transform? graphics = predictedTransform.graphics;
-
-                if (graphics == null)
-                {
-                    // Add null just to keep the count same as targets.
-                    invalidComponentBoxes?.Add(null);
-                    continue;
-                }
-
-                // The main red box.
-                VisualElement box = new VisualElement();
-                box.AddToClassList("unity-help-box");
-                box.AddToClassList("purrdiction-error-box");
-
-                // The header.
-                Label header = new Label("Graphical object contains potentially invalid components");
-                header.AddToClassList("purrdiction-error-box-header");
-
-                // Prepare the list of invalid components.
-                List<Object> all = ListPool<Object>.Get();
-                GetInvalidComponents(all, predictedTransform);
-
-                // The list of invalid components.
-                ListView objectsList = new ListView(all)
-                {
-                    virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
-                    makeItem = makeItem,
-                    bindItem = bindItem,
-                    fixedItemHeight = 20,
-                    selectionType = SelectionType.None,
-                    reorderable = false,
-                    allowAdd = false,
-                    allowRemove = false,
-                    userData = all
-                };
-
-                // The remove button.
-                Button removeButton = new Button(() =>
-                {
-                    int maxIterations = 20;
-                    Undo.IncrementCurrentGroup();
-                    while (all.Count > 0 && maxIterations > 0)
-                    {
-                        try
-                        {
-                            for (int j = 0; j < all.Count; j++)
-                            {
-                                if (all[j])
-                                {
-                                    EditorUtility.SetDirty(all[j]);
-                                    Undo.DestroyObjectImmediate(all[j]);
-                                    // Check if the object was successfully destroyed
-                                    if (all[j] == null)
-                                    {
-                                        // Only removed from list if it was successfully destroyed.
-                                        // Otherwise it may stick around.
-                                        all.RemoveAt(j--);
-                                    }
-                                }
-                            }
-                        }
-                        catch { }
-
-                        maxIterations--;
-                    }
-
-                    EditorUtility.SetDirty(graphics);
-                    objectsList.RefreshItems();
-
-                    if (all.Count == 0)
-                    {
-                        box.style.display = DisplayStyle.None;
-                    }
-                })
-                {
-                    text = "Remove"
-                };
-
-                // Add elements to error box.
-                box.Add(header);
-                box.Add(objectsList);
-                box.Add(removeButton);
-
-                // Add error box to root.
-                root.Add(box);
-
-                // Return object list to pool when the list element is destroyed.
-                objectsList.RegisterCallback(onObjectListDetached, all);
-
-                // Check for invalid components.
-                box.schedule.Execute(() =>
-                {
-                    GetInvalidComponents(all, predictedTransform);
-                    objectsList.RefreshItems();
-
-                    box.style.display = all.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
-                }).Every(250);
-
-                // Lastly, add error box to list so it can be updated in Undo/Redo events.
-                invalidComponentBoxes?.Add(box);
+                if (targets[i] && targets[i] is PredictedTransform predictedTransform)
+                    root.Add(CreateInvalidComponentsBox(predictedTransform));
             }
 
             return root;
         }
 
-        private static void BindItem(VisualElement container, int index)
+        private static VisualElement CreateInvalidComponentsBox(PredictedTransform predictedTransform)
         {
-            object data = container.FindAncestorUserData();
-            if (data is not List<Object> objects)
-            {
-                return;
-            }
+            var box = new VisualElement();
+            box.AddToClassList("unity-help-box");
+            box.AddToClassList("purrdiction-error-box");
+            box.style.flexDirection = FlexDirection.Column;
 
-            ObjectField? objectField = container.Q<ObjectField>();
-            if (objectField == null)
-            {
-                return;
-            }
+            var header = new Label(InvalidComponentsTitle);
+            header.AddToClassList("purrdiction-error-box-header");
+            box.Add(header);
 
-            objectField.objectType = objects[index].GetType();
-            objectField.value = objects[index];
+            var fields = new VisualElement();
+            box.Add(fields);
+
+            var shown = new List<Object>();
+            var found = new List<Object>();
+
+            box.Add(new Button(() =>
+            {
+                RemoveInvalidComponents(predictedTransform);
+                Refresh();
+            })
+            {
+                text = "Remove"
+            });
+
+            Refresh();
+            // The graphics reference and its children can change at any time, including through undo.
+            box.schedule.Execute(Refresh).Every(250);
+            return box;
+
+            void Refresh()
+            {
+                GetInvalidComponents(predictedTransform, found);
+                box.style.display = found.Count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
+
+                if (HasSameContent(found, shown))
+                    return;
+
+                shown.Clear();
+                shown.AddRange(found);
+                fields.Clear();
+
+                for (int i = 0; i < shown.Count; i++)
+                {
+                    var field = new ObjectField
+                    {
+                        objectType = shown[i].GetType(),
+                        value = shown[i]
+                    };
+                    field.SetEnabled(false);
+                    fields.Add(field);
+                }
+            }
         }
 
-        private static VisualElement MakeItem()
+        private static bool HasSameContent(List<Object> a, List<Object> b)
         {
-            // Needs a container in order to have margins. Otherwise, the margins will be ignored.
-            VisualElement container = new VisualElement();
+            if (a.Count != b.Count)
+                return false;
 
-            ObjectField field = new ObjectField();
-            field.SetEnabled(false);
-            container.Add(field);
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (!ReferenceEquals(a[i], b[i]))
+                    return false;
+            }
 
-            return container;
+            return true;
+        }
+
+        protected override void DrawInspectorExtras()
+        {
+            base.DrawInspectorExtras();
+
+            for (int i = 0; i < targets.Length; i++)
+            {
+                if (!targets[i] || targets[i] is not PredictedTransform predictedTransform)
+                    continue;
+
+                var all = ListPool<Object>.Instantiate();
+                GetInvalidComponents(predictedTransform, all);
+
+                if (all.Count > 0)
+                {
+                    var oldCol = GUI.backgroundColor;
+                    GUI.backgroundColor = Color.red;
+                    EditorGUILayout.BeginVertical("helpbox");
+                    GUI.backgroundColor = oldCol;
+
+                    EditorGUILayout.LabelField(InvalidComponentsTitle);
+
+                    for (int j = 0; j < all.Count; j++)
+                        EditorGUILayout.ObjectField(all[j], all[j].GetType(), true);
+
+                    if (GUILayout.Button("Remove"))
+                        RemoveInvalidComponents(predictedTransform);
+
+                    EditorGUILayout.EndVertical();
+                }
+
+                ListPool<Object>.Destroy(all);
+            }
+        }
+
+        private static void GetInvalidComponents(PredictedTransform predictedTransform, List<Object> result)
+        {
+            result.Clear();
+
+            if (!predictedTransform || !predictedTransform.graphics)
+                return;
+
+            var graphics = predictedTransform.graphics;
+            result.AddRange(graphics.GetComponentsInChildren<PredictedIdentity>(true));
+            result.AddRange(graphics.GetComponentsInChildren<Collider>(true));
+            result.AddRange(graphics.GetComponentsInChildren<Rigidbody>(true));
+        }
+
+        private static void RemoveInvalidComponents(PredictedTransform predictedTransform)
+        {
+            var all = new List<Object>();
+            GetInvalidComponents(predictedTransform, all);
+
+            Undo.IncrementCurrentGroup();
+
+            // Components required by others only go away once their dependents are gone.
+            for (int pass = 0; pass < 20 && all.Count > 0; pass++)
+            {
+                for (int i = all.Count - 1; i >= 0; i--)
+                {
+                    if (all[i])
+                        Undo.DestroyObjectImmediate(all[i]);
+                    if (!all[i])
+                        all.RemoveAt(i);
+                }
+            }
+
+            if (predictedTransform && predictedTransform.graphics)
+                EditorUtility.SetDirty(predictedTransform.graphics);
         }
     }
 }

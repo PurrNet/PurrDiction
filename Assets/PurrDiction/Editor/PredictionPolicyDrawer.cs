@@ -17,10 +17,7 @@ namespace PurrNet.Prediction.Editor
 
             if (property.propertyPath != "_predictionPolicy" || property.serializedObject.isEditingMultipleObjects)
             {
-                return new PropertyField(property, label)
-                {
-                    tooltip = propertyTooltip
-                };
+                return CreateEditableField(property, label, propertyTooltip);
             }
 
             VisualElement root = new VisualElement();
@@ -69,6 +66,11 @@ namespace PurrNet.Prediction.Editor
 
                 field.AddToClassList(EnumField.alignedFieldUssClassName);
                 field.SetEnabled(false);
+                field.schedule.Execute(() =>
+                {
+                    if (identity)
+                        field.SetValueWithoutNotify(identity.predictionPolicy);
+                }).Every(100);
                 return field;
             }
 
@@ -306,7 +308,7 @@ namespace PurrNet.Prediction.Editor
                 tooltip);
 
             using (new EditorGUI.DisabledScope(true))
-                GUI.Button(fieldRect, value);
+                GUI.Button(fieldRect, value, EditorStyles.objectField);
 
             if (provider && GUI.Button(fieldRect, GUIContent.none, GUIStyle.none))
                 EditorGUIUtility.PingObject(provider);

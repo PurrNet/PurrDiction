@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Reflection;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
@@ -12,9 +13,9 @@ namespace PurrNet.Prediction.Editor
     [CanEditMultipleObjects]
     [CustomEditor(typeof(PredictedIdentity), true)]
 #if TRI_INSPECTOR_PACKAGE
-    public class PredictedIdentityEditor : TriInspector.Editors.TriEditor
+    public partial class PredictedIdentityEditor : TriInspector.Editors.TriEditor
 #elif ODIN_INSPECTOR
-    public class PredictedIdentityEditor : Sirenix.OdinInspector.Editor.OdinEditor
+    public partial class PredictedIdentityEditor : Sirenix.OdinInspector.Editor.OdinEditor
 #else
     public partial class PredictedIdentityEditor : UnityEditor.Editor
 #endif
@@ -29,6 +30,8 @@ namespace PurrNet.Prediction.Editor
 #endif
         static GUIStyle _box;
 
+        // Looked up by GUID because the package can live under Packages/ or Assets/.
+        const string StyleGuid = "89591b34c33e4a058fd23c0ee227520b";
         const string OverridesVisibleKey = "PurrDiction.PredictedIdentityEditor.OverridesVisible";
         const string ModulesVisibleKey = "PurrDiction.PredictedIdentityEditor.ModulesVisible";
 
@@ -46,8 +49,6 @@ namespace PurrNet.Prediction.Editor
 
         static readonly string[] _defaultOverrideProps = { "m_Script", "_predictionPolicySource", "_predictionPolicy" };
         static readonly string[] _defaultOverridePropsWithDesync = { "m_Script", "_predictionPolicySource", "_predictionPolicy", "_desyncPolicy" };
-        static readonly string[] _defaultOverridePropsWithoutScript = { "_predictionPolicySource", "_predictionPolicy" };
-        static readonly string[] _defaultOverridePropsWithDesyncWithoutScript = { "_predictionPolicySource", "_predictionPolicy", "_desyncPolicy" };
 
 #if UNITY_6000_5_OR_NEWER
         [NoAutoStaticsCleanup]
@@ -68,7 +69,7 @@ namespace PurrNet.Prediction.Editor
             {
                 if (style == null)
                 {
-                    style = AssetDatabase.LoadAssetAtPath<StyleSheet>("Packages/dev.purrnet.purrdiction/Editor/UI/Styles/PurrDiction.uss");
+                    style = AssetDatabase.LoadAssetAtPath<StyleSheet>(AssetDatabase.GUIDToAssetPath(StyleGuid));
                 }
                 
                 return style;
@@ -82,19 +83,29 @@ namespace PurrNet.Prediction.Editor
                 AlchemyIntegration.CreateInspectorGUI(
                     this, "_predictionPolicySource", "_predictionPolicy", "_desyncPolicy");
 
+            bool hasImguiExtras = IsOverriddenByUser(nameof(DrawInspectorExtras)) &&
+                                  !IsOverriddenByUser(nameof(CreateInspectorExtras));
+
             if (inspector == null)
             {
+#if TRI_INSPECTOR_PACKAGE || ODIN_INSPECTOR
+                // Tri and Odin draw their attributes from OnInspectorGUI.
+                return null;
+#else
+                // Keep user editors written against the IMGUI inspector working.
+                if (hasImguiExtras || IsOverriddenByUser(nameof(OnInspectorGUI)))
+                    return null;
+
                 inspector = new VisualElement();
-                var desync = serializedObject.FindProperty("_desyncPolicy");
-                var excludeProperties = desync != null ? _defaultOverridePropsWithDesyncWithoutScript : _defaultOverridePropsWithoutScript;
-                InspectorElement.FillDefaultInspector(inspector, serializedObject, this, excludeProperties);
+                FillDefaultInspector(inspector);
+#endif
             }
 
             var source = serializedObject.FindProperty("_predictionPolicySource");
             var policy = serializedObject.FindProperty("_predictionPolicy");
             CreateOverrideDefaults(inspector, source, policy, serializedObject.FindProperty("_desyncPolicy"));
 
-            var extras = CreateInspectorExtras();
+            var extras = hasImguiExtras ? CreateImguiExtras() : CreateInspectorExtras();
             if (extras != null)
                 inspector.Add(extras);
 
@@ -105,6 +116,47 @@ namespace PurrNet.Prediction.Editor
 
             return inspector;
         }
+
+        private bool IsOverriddenByUser(string methodName)
+        {
+            var method = GetType().GetMethod(methodName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            return method != null && method.DeclaringType != null &&
+                   method.DeclaringType.IsSubclassOf(typeof(PredictedIdentityEditor)) &&
+                   method.DeclaringType.Assembly != typeof(PredictedIdentityEditor).Assembly;
+        }
+
+        private VisualElement CreateImguiExtras()
+        {
+            var extras = new IMGUIContainer(() =>
+            {
+                if (!this || !target)
+                    return;
+
+                serializedObject.UpdateIfRequiredOrScript();
+                DrawInspectorExtras();
+                serializedObject.ApplyModifiedProperties();
+            });
+            extras.schedule.Execute(extras.MarkDirtyRepaint).Every(100);
+            return extras;
+        }
+
+#if !(TRI_INSPECTOR_PACKAGE || ODIN_INSPECTOR)
+        // InspectorElement.FillDefaultInspector can't exclude properties before Unity 6.3.
+        private void FillDefaultInspector(VisualElement root)
+        {
+            var property = serializedObject.GetIterator();
+            for (bool enterChildren = true; property.NextVisible(enterChildren); enterChildren = false)
+            {
+                if (property.propertyPath is "_predictionPolicySource" or "_predictionPolicy" or "_desyncPolicy")
+                    continue;
+
+                var field = new PropertyField(property.Copy()) { name = "PropertyField:" + property.propertyPath };
+                if (property.propertyPath == "m_Script")
+                    field.SetEnabled(false);
+                root.Add(field);
+            }
+        }
+#endif
 
         private static void CreateOverrideDefaults(VisualElement root, SerializedProperty source, SerializedProperty policy, SerializedProperty desync)
         {
@@ -278,15 +330,9 @@ namespace PurrNet.Prediction.Editor
                 boxContainer.Add(extraBox);
                 boxContainer.Add(contentBox);
 
-                if (Application.isPlaying)
-                {
-                    // Only need to update when playing.
-                    boxContainer.schedule.Execute(() => { UpdateStateBoxes(predictedIdentity, extraBox, contentBox); }).Every(100);
-                }
-                else
-                {
-                    UpdateStateBoxes(predictedIdentity, extraBox, contentBox);
-                }
+                extraBox.style.display = DisplayStyle.None;
+                contentBox.style.display = DisplayStyle.None;
+                boxContainer.schedule.Execute(() => { UpdateStateBoxes(predictedIdentity, extraBox, contentBox); }).Every(100);
 
                 root.Add(boxContainer);
 
@@ -332,6 +378,9 @@ namespace PurrNet.Prediction.Editor
 
             static void UpdateStateBoxes(PredictedIdentity predictedIdentity, HelpBox extraBox, HelpBox contentBox)
             {
+                if (!predictedIdentity)
+                    return;
+
                 string extraContent = predictedIdentity.GetExtraString();
                 string content = predictedIdentity.ToString();
 
@@ -381,88 +430,98 @@ namespace PurrNet.Prediction.Editor
 
         private static void CreatePredictedModules(PredictedIdentity identity, VisualElement root)
         {
-            IReadOnlyList<PredictedModule> modules = identity.modules;
-            if (modules == null || modules.Count == 0)
-            {
-                return;
-            }
-
-            VisualElement container = new VisualElement
-            {
-                style =
-                {
-                    marginTop = 4
-                }
-            };
-
             Foldout foldout = new Foldout
             {
-                text = $"Predicted Modules ({modules.Count})",
-                toggleOnLabelClick = true,
-                value = showPredictedModules
+                value = showPredictedModules,
+                style =
+                {
+                    marginTop = 4,
+                    display = DisplayStyle.None
+                }
             };
 
-            for (int i = 0; i < modules.Count; i++)
+            foldout.RegisterValueChangedCallback(static evt => { showPredictedModules = evt.newValue; });
+            root.Add(foldout);
+
+            // Modules are registered when the identity spawns, which can be after the inspector was created.
+            List<PredictedModule> shown = new List<PredictedModule>();
+            List<(VisualElement box, HelpBox content)> boxes = new List<(VisualElement, HelpBox)>();
+            foldout.schedule.Execute(Refresh).Every(100);
+
+            void Refresh()
             {
-                PredictedModule module = modules[i];
-                if (module == null)
+                if (!identity)
+                    return;
+
+                IReadOnlyList<PredictedModule> modules = identity.modules;
+                if (HasChanged(modules))
+                    Rebuild(modules);
+
+                for (int i = 0; i < shown.Count; i++)
                 {
-                    continue;
+                    string content = shown[i]?.ToString();
+                    boxes[i].content.text = content;
+                    boxes[i].box.style.display = string.IsNullOrEmpty(content) ? DisplayStyle.None : DisplayStyle.Flex;
                 }
-
-                string content = module.ToString();
-                string moduleName = module.GetType().Name;
-                if (string.IsNullOrEmpty(content) || string.IsNullOrEmpty(moduleName))
-                {
-                    continue;
-                }
-
-                string moduleDisplayName = $"{moduleName} [#{module.moduleIndex}]";
-
-                VisualElement box = new VisualElement
-                {
-                    style =
-                    {
-                        paddingLeft = 4,
-                        paddingTop = 2,
-                        paddingBottom = 2,
-                        paddingRight = 4,
-                        marginTop = 4,
-                        marginBottom = 4,
-                        flexDirection = FlexDirection.Column,
-                        alignItems = Align.Stretch
-                    }
-                };
-
-                box.AddToClassList("unity-tab-view__content-viewport");
-
-                Label label = new Label(moduleDisplayName)
-                {
-                    style =
-                    {
-                        unityFontStyleAndWeight = FontStyle.Bold
-                    }
-                };
-
-                HelpBox contentBox = new HelpBox(string.Empty, HelpBoxMessageType.None);
-
-                box.Add(label);
-                box.Add(contentBox);
-
-                foldout.Add(box);
-
-                box.schedule.Execute(() => UpdateModuleContent(contentBox, module)).Every(100);
             }
 
-            foldout.RegisterValueChangedCallback(static evt => { showPredictedModules = evt.newValue; });
-
-            container.Add(foldout);
-
-            root.Add(container);
-
-            static void UpdateModuleContent(HelpBox box, PredictedModule module)
+            bool HasChanged(IReadOnlyList<PredictedModule> modules)
             {
-                box.text = module.ToString();
+                int count = modules?.Count ?? 0;
+                if (count != shown.Count)
+                    return true;
+
+                for (int i = 0; i < count; i++)
+                {
+                    if (!ReferenceEquals(modules[i], shown[i]))
+                        return true;
+                }
+
+                return false;
+            }
+
+            void Rebuild(IReadOnlyList<PredictedModule> modules)
+            {
+                foldout.Clear();
+                shown.Clear();
+                boxes.Clear();
+
+                int count = modules?.Count ?? 0;
+                foldout.text = $"Predicted Modules ({count})";
+                foldout.style.display = count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
+
+                for (int i = 0; i < count; i++)
+                {
+                    PredictedModule module = modules[i];
+
+                    VisualElement box = new VisualElement
+                    {
+                        style =
+                        {
+                            paddingLeft = 4,
+                            paddingTop = 2,
+                            paddingBottom = 2,
+                            paddingRight = 4,
+                            marginTop = 4,
+                            marginBottom = 4
+                        }
+                    };
+                    box.AddToClassList("unity-tab-view__content-viewport");
+
+                    HelpBox content = new HelpBox(string.Empty, HelpBoxMessageType.None);
+                    box.Add(new Label(module == null ? string.Empty : $"{module.GetType().Name} [#{module.moduleIndex}]")
+                    {
+                        style =
+                        {
+                            unityFontStyleAndWeight = FontStyle.Bold
+                        }
+                    });
+                    box.Add(content);
+                    foldout.Add(box);
+
+                    shown.Add(module);
+                    boxes.Add((box, content));
+                }
             }
         }
 

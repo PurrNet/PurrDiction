@@ -7,16 +7,16 @@
     margin-bottom: 2px;
 }
 
-.purrdiction-error-box >> ObjectField {
+.purrdiction-error-box .unity-object-field {
     margin-left: 0;
     margin-right: 0;
     margin-bottom: 1px;
 }
 
-.purrdiction-error-box >> ObjectField.unity-disabled {
+.purrdiction-error-box .unity-object-field:disabled {
     opacity: 0.9;
 }
 
-.purrdiction-error-box >> ObjectField >> ObjectFieldSelector {
+.purrdiction-error-box .unity-object-field__selector {
     display: none;
 }
