@@ -207,7 +207,8 @@ namespace PurrNet.Prediction
             PredictedComponentID sphereCastTriggerHitId = default;
             Vector3 finalPos = pos + state.velocity * delta;
 
-            if (Physics.SphereCast(pos, state.radius, direction, out var hit, totalDistance, _layerMask, QueryTriggerInteraction.Collide))
+            var physicsScene = gameObject.scene.GetPhysicsScene();
+            if (physicsScene.SphereCast(pos, state.radius, direction, out var hit, totalDistance, _layerMask, QueryTriggerInteraction.Collide))
             {
                 bool hitIsTrigger = hit.collider.isTrigger;
                 bool weAreTrigger = state.isTrigger;
@@ -282,7 +283,7 @@ namespace PurrNet.Prediction
 
             if (predictionManager.physics3d != null && _eventMask != PhysicsEventMask.None)
             {
-                int overlapCount = Physics.OverlapSphereNonAlloc(finalPos, state.radius, _overlapBuffer, _layerMask, QueryTriggerInteraction.Collide);
+                int overlapCount = physicsScene.OverlapSphere(finalPos, state.radius, _overlapBuffer, _layerMask, QueryTriggerInteraction.Collide);
                 DisposableList<PredictedComponentID> currentOverlaps = default;
 
                 for (int i = 0; i < overlapCount; i++)

@@ -85,7 +85,8 @@ namespace PurrNet.Prediction.Prebuilt
         private bool IsGrounded()
         {
 #if UNITY_PHYSICS_3D
-            var hits = Physics.OverlapSphereNonAlloc(transform.TransformPoint(groundCheckOffset), groundCheckRadius, GroundCheckResults, groundLayer);
+            var hits = gameObject.scene.GetPhysicsScene().OverlapSphere(transform.TransformPoint(groundCheckOffset), groundCheckRadius,
+                GroundCheckResults, groundLayer, QueryTriggerInteraction.UseGlobal);
             for (int i = 0; i < hits; i++)
             {
                 if(GroundCheckResults[i].gameObject != gameObject)
