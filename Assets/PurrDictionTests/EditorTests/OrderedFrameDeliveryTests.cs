@@ -108,6 +108,57 @@ namespace PurrNet.Prediction.Tests.Editor
         }
 
         [Test]
+        public void FramesHeldBackByAnOutageDoNotMoveTheClock()
+        {
+            using var f = new Fixture(30);
+            using var before = f.Prepare(11, 110);
+            using var heldBack = f.Prepare(12, 120);
+
+            f.ReceiveAt(45, before, 2);
+            f.ReceiveAt(110, heldBack, 2);
+            Assert.That(Get<ulong>(f.client, "_pauseAdvanceTicks"), Is.Zero, "the newer frames are still to come");
+            Assert.That(f.client.leadPausesTotal, Is.Zero);
+
+            for (ulong i = 1; i <= 31; i += 6)
+            {
+                using var newer = f.Prepare(76 + i, 760);
+                f.ReceiveAt(110 + i, newer, -12);
+                Assert.That(f.client.localTick, Is.EqualTo(110 + i), "the server has no input from after the outage yet");
+            }
+
+            using var current = f.Prepare(113, 1130);
+            f.ReceiveAt(147, current, -2);
+            Assert.That(f.client.localTick, Is.GreaterThan(147), "that input came late, so the clock has to jump");
+        }
+
+        [Test]
+        public void FramesThatAlwaysComeFarApartStillMoveTheClock()
+        {
+            using var f = new Fixture(30);
+            for (ulong tick = 11; tick <= 71; tick += 15)
+            {
+                using var frame = f.Prepare(tick, 110);
+                f.ReceiveAt(tick + 10, frame, tick == 11 ? 2 : -5);
+            }
+
+            Assert.That(f.client.leadJumpsTotal, Is.GreaterThan(0), "the input comes late, so the clock has to jump");
+        }
+
+        [TestCase(110UL)]
+        [TestCase(150UL, Description = "the input margin is clamped, so it no longer accounts for the lead")]
+        public void ServerStallStillPausesTheClock(ulong localTickAfterStall)
+        {
+            using var f = new Fixture(30);
+            using var before = f.Prepare(11, 110);
+            using var afterStall = f.Prepare(12, 120);
+
+            f.ReceiveAt(45, before, 2);
+            f.ReceiveAt(localTickAfterStall, afterStall, 64);
+
+            Assert.That(Get<ulong>(f.client, "_pauseAdvanceTicks"), Is.GreaterThan(0));
+        }
+
+        [Test]
         public void FailedDeltaDropsLaterDeltasUntilTheNextFull()
         {
             using var f = new Fixture();
@@ -306,7 +357,15 @@ namespace PurrNet.Prediction.Tests.Editor
                 return packet;
             }
 
-            public void Receive(Packet packet)
+            public void ReceiveAt(ulong localTick, Packet packet, int inputMargin)
+            {
+                Set(client, "<localTick>k__BackingField", localTick);
+                Set(client, "<localTickInContext>k__BackingField", localTick);
+                Receive(packet, inputMargin);
+                Drain();
+            }
+
+            public void Receive(Packet packet, int? inputMargin = null)
             {
                 var received = Copy(packet.payload);
                 try
@@ -314,7 +373,8 @@ namespace PurrNet.Prediction.Tests.Editor
                     int bytes = received.ToByteData().length;
                     received.ResetPositionAndMode(true);
                     Invoke(client, "HandleFrameFromServer", packet.tick, packet.baseline, packet.tick, packet.full,
-                        false, default(PackedInt), false, default(PackedInt), new BitPackerWithLength(bytes, received));
+                        inputMargin.HasValue, (PackedInt)(inputMargin ?? 0), false, default(PackedInt),
+                        new BitPackerWithLength(bytes, received));
                 }
                 catch { received.Dispose(); throw; }
             }
