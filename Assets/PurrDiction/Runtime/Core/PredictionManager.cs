@@ -988,6 +988,8 @@ namespace PurrNet.Prediction
             _recordDecodeQuarantine.Clear();
             _recordFailureLogAt.Clear();
             _pauseAdvanceTicks = 0;
+            _lastFrameLocalTick = 0;
+            _frameOutageEndTick = 0;
             _latestFrameServerTick = 0;
             _inputStarved = false;
             _inputAckTick = 0;
@@ -3001,6 +3003,8 @@ namespace PurrNet.Prediction
         private ulong _verifiedHistoryBaselineFloor;
         private ulong _ackedServerTick;
         private ulong _pauseAdvanceTicks;
+        private ulong _lastFrameLocalTick;
+        private ulong _frameOutageEndTick;
         private ulong _latestFrameServerTick;
         private bool _inputStarved;
 
@@ -3013,6 +3017,7 @@ namespace PurrNet.Prediction
         private const long InputMarginLow = 1;
         private const float InputMarginTargetSeconds = 0.04f;
         private const long MaxLeadAdjustPerFrame = 16;
+        private const float FrameOutageSeconds = 0.4f;
 
         private const long InputSlackClampMs = 1000;
         internal const double SlackTargetBaseMs = 12;
@@ -3140,6 +3145,33 @@ namespace PurrNet.Prediction
                 return false;
 
             return lowMarginStreak >= LowMarginJumpStreak || margin <= -marginTarget;
+        }
+
+        /// <summary>
+        /// The frame stream is ordered, so after an outage it hands over the frames it held back oldest first.
+        /// Until one shows that the server has input made since, the lead looks too long and the input margins
+        /// are those of the outage, so neither may move the clock.
+        /// </summary>
+        private bool IsWorkingOffFrameOutage()
+        {
+            // A gap while already waiting doesn't start over: frames that always come this far apart would hold
+            // the clock for good.
+            ulong outageTicks = (ulong)Math.Ceiling(FrameOutageSeconds * tickRate);
+            if (_frameOutageEndTick == 0 && _lastFrameLocalTick > 0 && localTick >= _lastFrameLocalTick + outageTicks)
+                _frameOutageEndTick = localTick;
+
+            if (_frameOutageEndTick == 0 || !_hasFrameInputMargin)
+                return false;
+
+            if ((long)_frameInputMarginTick + _frameInputMargin > (long)_frameOutageEndTick)
+            {
+                _frameOutageEndTick = 0;
+                return false;
+            }
+
+            // Input waiting on the server that accounts for the lead means it was the server that stood still.
+            return _frameInputMargin < InputMarginClamp &&
+                   _frameInputMargin * 2 <= (long)localTick - (long)_verifiedServerTick;
         }
 
         private void AdjustLeadFromInputMargin()
@@ -3512,7 +3544,9 @@ namespace PurrNet.Prediction
                             PurrLogger.LogWarning($"Input starvation detected; jumping prediction head to {localTick} (server at {_latestFrameServerTick}).");
                     }
 
-                    AdjustLeadFromInputMargin();
+                    bool workingOffOutage = IsWorkingOffFrameOutage();
+                    if (!workingOffOutage)
+                        AdjustLeadFromInputMargin();
 
                     ulong curLead = localTick > _verifiedServerTick ? localTick - _verifiedServerTick : 0;
 
@@ -3525,11 +3559,13 @@ namespace PurrNet.Prediction
                         minLeadSnapsTotal++;
                         ResetSlackController();
                     }
-                    else if (curLead > absoluteMaxLead)
+                    else if (curLead > absoluteMaxLead && !workingOffOutage)
                     {
                         _pauseAdvanceTicks = curLead - absoluteMaxLead;
                         leadPausesTotal++;
                     }
+
+                    _lastFrameLocalTick = localTick;
 
                     SimulateFrame(_verifiedServerTick + 1, HistorySaveMode.Full);
                     _savedEnteringStateTick = 0;
