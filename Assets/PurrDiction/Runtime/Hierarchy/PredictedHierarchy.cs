@@ -695,7 +695,7 @@ namespace PurrNet.Prediction
 
         public PredictedObjectID? Create(GameObject prefab, Vector3 position, Quaternion rotation, PlayerID? owner = null)
         {
-            if (!predictionManager.TryGetPrefab(prefab, out var pid))
+            if (!TryGetCreatablePrefabId(prefab, out var pid))
                 return default;
 
             return Create(pid, position, rotation, owner);
@@ -723,7 +723,7 @@ namespace PurrNet.Prediction
         /// </summary>
         public PredictedObjectID? Create(GameObject prefab, Vector3 localPosition, Quaternion localRotation, PredictedComponentID parent, PlayerID? owner = null)
         {
-            if (!predictionManager.TryGetPrefab(prefab, out var pid))
+            if (!TryGetCreatablePrefabId(prefab, out var pid))
                 return default;
 
             return Create(pid, localPosition, localRotation, parent, owner);
@@ -749,7 +749,7 @@ namespace PurrNet.Prediction
         /// </summary>
         public PredictedObjectID? Create(GameObject prefab, Vector3 localPosition, Quaternion localRotation, Transform parent, PlayerID? owner = null)
         {
-            if (!predictionManager.TryGetPrefab(prefab, out var pid))
+            if (!TryGetCreatablePrefabId(prefab, out var pid))
                 return default;
 
             return Create(pid, localPosition, localRotation, parent, owner);
@@ -773,6 +773,28 @@ namespace PurrNet.Prediction
             }
 
             return Create(prefabId, localPosition, localRotation, new PredictedComponentID(parentId, 0), owner);
+        }
+
+        // Only prefabs with a PredictedIdentity are listed in PredictedPrefabs; say why a lookup missed instead of returning null silently.
+        private bool TryGetCreatablePrefabId(GameObject prefab, out int pid)
+        {
+            if (predictionManager.TryGetPrefab(prefab, out pid))
+                return true;
+
+            if (!predictionManager.predictedPrefabs)
+                return false;
+
+            if (!prefab)
+                PurrLogger.LogError("Can't create a null prefab.");
+            else if (!prefab.TryGetComponent<PredictedIdentity>(out _))
+                PurrLogger.LogError(
+                    $"Can't create '{prefab.name}': it has no PredictedIdentity on its root. Only prefabs with a predicted " +
+                    "component on their root (for example a PredictedTransform) can be created through the predicted hierarchy.", prefab);
+            else
+                PurrLogger.LogError(
+                    $"Can't create '{prefab.name}': it isn't in the PredictedPrefabs list on the PredictionManager.", prefab);
+
+            return false;
         }
 
         private readonly HashSet<int> _warnedClientCreates = new();
@@ -1508,7 +1530,7 @@ namespace PurrNet.Prediction
             var trs = prefab.transform;
             trs.GetPositionAndRotation(out var position, out var rotation);
 
-            if (!predictionManager.TryGetPrefab(prefab, out var pid))
+            if (!TryGetCreatablePrefabId(prefab, out var pid))
                 return default;
 
             return Create(pid, position, rotation, owner);
